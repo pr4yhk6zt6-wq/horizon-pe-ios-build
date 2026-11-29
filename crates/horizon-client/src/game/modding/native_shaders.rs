@@ -169,8 +169,10 @@ impl Game<'_> {
             && !horizon_client::sprites::labpbr_maps()
         {
             horizon_client::sprites::set_labpbr_maps(true);
-            log::info!("Horizon: reloading resources for the LabPBR maps a native pack reads");
-            self.reload_packs();
+            if self.has_labpbr_resource_maps() {
+                log::info!("Horizon: reloading resources for the LabPBR maps a native pack reads");
+                self.reload_packs();
+            }
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match result {

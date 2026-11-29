@@ -590,13 +590,28 @@ fn cit_sprites(
         );
     }
     // Decoded on the threads `pack` decodes the rest on: a big pack names thousands.
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let cap = if crate::PHONE { 4 } else { usize::MAX };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(cap);
     let chunk = ids.len().div_ceil(threads).max(1);
     std::thread::scope(|scope| {
-        let workers: Vec<_> = ids
-            .chunks(chunk)
-            .map(|ids| scope.spawn(|| ids.iter().filter_map(|id| cit_sprite(root, id)).collect()))
-            .collect();
+        let mut workers = Vec::new();
+        let mut inline = Vec::new();
+        for ids in ids.chunks(chunk) {
+            match horizon_guest_stack::builder()
+                .name("cit-decode".into())
+                .spawn_scoped(scope, move || {
+                    let out: Vec<_> = ids.iter().filter_map(|id| cit_sprite(root, id)).collect();
+                    if crate::PHONE {
+                        horizon_threads::release_free_memory();
+                    }
+                    out
+                }) {
+                Ok(w) => workers.push(w),
+                Err(_) => inline.extend(ids.iter().filter_map(|id| cit_sprite(root, id))),
+            }
+        }
         workers
             .into_iter()
             .flat_map(|w| {
@@ -605,6 +620,7 @@ fn cit_sprites(
                     Vec::new()
                 })
             })
+            .chain(inline)
             .collect()
     })
 }
@@ -1933,18 +1949,32 @@ impl HudAtlas {
                     || name.starts_with("font/")))
             .then_some(((name, w, h, pixels), flags, gui_size, animated, maps))
         };
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let cap = if crate::PHONE { 4 } else { usize::MAX };
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .min(cap);
         let chunk = files.len().div_ceil(threads).max(1);
         let decoded: Vec<_> = std::thread::scope(|scope| {
-            let handles: Vec<_> = files
-                .chunks(chunk)
-                .map(|part| {
-                    scope.spawn(move || part.iter().filter_map(decode_one).collect::<Vec<_>>())
-                })
-                .collect();
+            let mut handles = Vec::new();
+            let mut inline = Vec::new();
+            for part in files.chunks(chunk) {
+                match horizon_guest_stack::builder()
+                    .name("hud-decode".into())
+                    .spawn_scoped(scope, move || {
+                        let out = part.iter().filter_map(decode_one).collect::<Vec<_>>();
+                        if crate::PHONE {
+                            horizon_threads::release_free_memory();
+                        }
+                        out
+                    }) {
+                    Ok(h) => handles.push(h),
+                    Err(_) => inline.extend(part.iter().filter_map(decode_one)),
+                }
+            }
             handles
                 .into_iter()
                 .flat_map(|h| h.join().unwrap_or_default())
+                .chain(inline)
                 .collect()
         });
         let mut flags = HashMap::new();

@@ -355,6 +355,10 @@ pub struct NativeFrame {
     /// The shadow map the stages read, and the camera that draws it when the pack asks for one.
     pub shadow_map: super::native_shadow::ShadowMap,
     shadow_camera: Option<horizon_shaders::Shadow>,
+    shadow_every: u32,
+    shadow_wait: u32,
+    keep_shadow: bool,
+    shadow_drawn: Option<(glam::DVec3, Mat4, Vec3, (u64, u64))>,
     /// Whether the pack's material reads `reflection` (`NativePack::new`): else no mirror
     /// is drawn and `has_reflection` stays 0.
     pub reflects: bool,
@@ -605,6 +609,10 @@ impl NativeFrame {
             reflection_sampler,
             shadow_map,
             shadow_camera: shadow.map(super::native_shadow::camera),
+            shadow_every: super::pack_post::shadow_every(),
+            shadow_wait: 0,
+            keep_shadow: false,
+            shadow_drawn: None,
             reflects: false,
             api,
             linear,
@@ -620,18 +628,35 @@ impl NativeFrame {
         }
     }
 
-    /// What the shadow camera sees this frame, for the renderer's shadow lists.
-    pub fn shadow_view(&self, frame: &Frame) -> Option<super::pack_post::ShadowView> {
+    /// What the shadow camera sees this frame, for the renderer's shadow lists, when this frame
+    /// doesn't reuse the last shadow map (`shadow_every`).
+    pub fn shadow_view(&mut self, frame: &Frame) -> Option<super::pack_post::ShadowView> {
         let camera = self.shadow_camera.as_ref()?;
+        let light = super::pack_uniforms::shadow_light(frame, camera);
+        let reusable = self
+            .shadow_drawn
+            .is_some_and(|(drawn, _, drawn_light, rev)| {
+                drawn.distance_squared(frame.camera) < 16.0 * 16.0
+                    && rev == frame.shadow_scene_revision
+                    && light.dot(drawn_light) > 0.9999
+            });
+        self.keep_shadow = self.shadow_wait > 0 && reusable;
+        if self.keep_shadow {
+            self.shadow_wait -= 1;
+            return None;
+        }
+        self.shadow_wait = self.shadow_every.saturating_sub(1);
+        let cull = super::pack_uniforms::shadow_culling(frame, camera);
+        self.shadow_drawn = Some((frame.camera, cull, light, frame.shadow_scene_revision));
         Some(super::pack_post::ShadowView {
-            cull: super::pack_uniforms::shadow_culling(frame, camera),
-            light: super::pack_uniforms::shadow_light(frame, camera),
+            cull,
+            light,
             // The light's box culls: on the ground it reaches further than `distance` along
             // the sun's azimuth while the sun is low.
             distance: None,
             unculled: None,
             every_face: false,
-            view_casters: false,
+            view_casters: crate::PHONE && !self.reflects,
             depth_planes: true,
         })
     }
@@ -882,6 +907,14 @@ impl NativeFrame {
         if !self.reflects {
             inputs.has_reflection = 0;
         }
+        if self.keep_shadow
+            && let Some((drawn, cull, light, _)) = self.shadow_drawn
+        {
+            inputs.light_direction = light.to_array();
+            inputs.shadow_view_proj = (cull
+                * Mat4::from_translation((frame.camera - drawn).as_vec3()))
+            .to_cols_array_2d();
+        }
         let view_proj = (Mat4::from_cols_array_2d(&inputs.projection)
             * Mat4::from_cols_array_2d(&inputs.view))
         .to_cols_array_2d();
@@ -935,6 +968,9 @@ impl NativeFrame {
         self.frames = 0;
         self.wetness = (0.0, None);
         self.start = std::time::Instant::now();
+        self.shadow_wait = 0;
+        self.keep_shadow = false;
+        self.shadow_drawn = None;
     }
 
     /// Takes the post stage's pending history reset. It stays pending if post rendering is

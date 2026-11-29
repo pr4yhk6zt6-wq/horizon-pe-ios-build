@@ -276,16 +276,25 @@ pub(super) fn run_loading(
         (receiver, Some(loader))
     };
     let menu = startup_menu::StartupMenu::new(&options, pack_error.as_deref())?;
-    let sound_registry = (!waiting_for_choice && options.dedicated.is_none()).then(|| {
-        let root = vanilla_root.clone();
-        std::thread::spawn(move || {
-            // Starling: a phone's setup before 0.1.6 left the sounds out.
-            horizon_client::preparer::complete_sounds(&root);
-            horizon_client::sound_events::SoundRegistry::load(
-                &horizon_assets::resource_source::ResourceSource::directory(root),
-            )
+    let sound_registry = (!waiting_for_choice && options.dedicated.is_none())
+        .then(|| {
+            let root = vanilla_root.clone();
+            horizon_guest_stack::builder()
+                .name("sound-registry".into())
+                .spawn(move || {
+                    // Starling: a phone's setup before 0.1.6 left the sounds out.
+                    horizon_client::preparer::complete_sounds(&root);
+                    let registry = horizon_client::sound_events::SoundRegistry::load(
+                        &horizon_assets::resource_source::ResourceSource::directory(root),
+                    );
+                    if horizon_client::PHONE {
+                        horizon_threads::release_free_memory();
+                    }
+                    registry
+                })
+                .ok()
         })
-    });
+        .flatten();
     let loading = Loading {
         window: None,
         renderer: None,

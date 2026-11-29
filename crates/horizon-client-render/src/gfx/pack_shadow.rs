@@ -8,14 +8,13 @@ use horizon_shaders::SHADOW_COLORS;
 type Ops<T> = wgpu::Operations<T>;
 type Color = wgpu::Color;
 
-/// The largest shadow map side this device makes, of `device_max`: at most 4096 on a phone. An
-/// 8192 map is 256 MiB of depth alone, more than a phone can spare beside the world; 4096 is
-/// what the pack gets instead. Adapted from Vasysik/horizon-android (`max_shadow` in its
-/// `gfx/pack_shadow.rs` and `gfx/native_shadow.rs`), MIT, copyright (c) 2026 Ludovic Marie and
-/// the Horizon contributors.
+/// The largest shadow map side this device makes, of `device_max`: at most 2048 on a phone. A
+/// 4096 map is 64 MiB per attachment (and 4x the fragment fillrate of 2048), easily pushing
+/// unified memory over iOS Jetsam limits alongside high-resolution packs; 2048 keeps shadow edges
+/// crisp on phone screens at a quarter of the memory and GPU cost.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(super) fn shadow_side_limit(device_max: u32) -> u32 {
-    device_max.min(4096)
+    device_max.min(2048)
 }
 
 /// The largest shadow map side this device makes: `device_max` here (see the Android one).

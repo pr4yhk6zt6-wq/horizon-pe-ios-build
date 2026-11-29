@@ -7,29 +7,45 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Threads take the next item as they finish one, so a run of slow items
 /// doesn't hold back the others.
 pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = horizon_threads::worker_count().min(items.len());
+    let cap = if crate::PHONE { 4 } else { usize::MAX };
+    let threads = horizon_threads::worker_count().min(cap).min(items.len());
     if threads <= 1 {
         return items.iter().map(f).collect();
     }
     let next = AtomicUsize::new(0);
+    let run_worker = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                break;
+            };
+            done.push((i, f(item)));
+        }
+        if crate::PHONE {
+            horizon_threads::release_free_memory();
+        }
+        done
+    };
     let mut out: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else {
-                            return done;
-                        };
-                        done.push((i, f(item)));
-                    }
-                })
-            })
-            .collect();
+        let mut workers = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            if let Ok(handle) = horizon_guest_stack::builder()
+                .name("par-map".into())
+                .spawn_scoped(scope, run_worker)
+            {
+                workers.push(handle);
+            }
+        }
+        let inline = if workers.is_empty() {
+            run_worker()
+        } else {
+            Vec::new()
+        };
         workers
             .into_iter()
             .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .chain(inline)
             .collect()
     });
     out.sort_unstable_by_key(|(i, _)| *i);

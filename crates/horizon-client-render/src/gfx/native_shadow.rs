@@ -226,7 +226,8 @@ pub struct ShadowMap {
 
 impl ShadowMap {
     pub fn new(device: &wgpu::Device, settings: Option<&Settings>, api: Api) -> Self {
-        let size = settings.map_or(1, |s| s.resolution);
+        let limit = super::pack_shadow::shadow_side_limit(device.limits().max_texture_dimension_2d);
+        let size = settings.map_or(1, |s| s.resolution.min(limit));
         let texture = |label, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),

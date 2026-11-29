@@ -473,6 +473,7 @@ pub(super) fn spawn_loader(
                 })
                 .map_err(|error| error.to_string());
             let _ = sender.send(LoaderMsg::Done(result));
+            horizon_threads::release_free_memory();
         })?;
     Ok((receiver, handle))
 }
@@ -1810,11 +1811,13 @@ impl Loading {
         }
         self.loaded = None;
         self.delivered = false;
+        self.drop_world_renderer();
         if let Some(handle) = self.handle.take() {
             handle.join().map_err(|payload| {
                 format!("resource loader panicked: {}", panic_text(payload.as_ref()))
             })?;
         }
+        horizon_threads::release_free_memory();
         self.progress = Progress::new();
         let options = self.options.as_ref().ok_or("loading already finished")?;
         let (receiver, handle) = spawn_loader(

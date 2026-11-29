@@ -879,6 +879,14 @@ impl ApplicationHandler for Split<'_> {
         }
         self.turn(0);
     }
+
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(renderer) = &mut self.host.renderer {
+            renderer.on_memory_warning();
+        } else {
+            horizon_threads::release_free_memory();
+        }
+    }
 }
 
 impl Game<'_> {

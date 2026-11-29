@@ -147,14 +147,22 @@ pub const SPRITE_SIZE: u32 = 16;
 /// The largest sprite array (all layers of the top mip level) when the settings leave it to
 /// Horizon: resource packs with bigger textures are sampled down to fit.
 pub const DEFAULT_TEXTURE_BUDGET: u64 = 256 << 20;
+const DEFAULT_PHONE_TEXTURE_BUDGET: u64 = 128 << 20;
+const fn default_texture_budget() -> u64 {
+    if crate::PHONE {
+        DEFAULT_PHONE_TEXTURE_BUDGET
+    } else {
+        DEFAULT_TEXTURE_BUDGET
+    }
+}
 /// The budget in bytes the next resource load keeps to (`set_texture_budget`).
 static TEXTURE_BUDGET: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(DEFAULT_TEXTURE_BUDGET);
+    std::sync::atomic::AtomicU64::new(default_texture_budget());
 /// The block textures' budget from the `textureBudgetMiB` setting (0 for the default), for
 /// resources loaded from now on.
 pub fn set_texture_budget(mib: u32) {
     let bytes = match mib {
-        0 => DEFAULT_TEXTURE_BUDGET,
+        0 => default_texture_budget(),
         mib => u64::from(mib) << 20,
     };
     TEXTURE_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
@@ -858,7 +866,11 @@ fn pbr_map(
     let stem = path.strip_suffix(".png")?;
     let map = format!("{stem}{suffix}.png");
     let (map_width, map_height, pixels) = read_rgba(source, &map).ok()?;
-    let (width, height, _) = read_rgba(source, path).ok()?;
+    let (width, height) = source
+        .read_head(path, 24)
+        .ok()
+        .and_then(|head| crate::hud::png_bytes_size(&head))
+        .or_else(|| read_rgba(source, path).ok().map(|(w, h, _)| (w, h)))?;
     let [frame_width, frame_height] = animation.map_or([width as i32, height as i32], |a| {
         a.frame_size(width as i32, height as i32)
     });

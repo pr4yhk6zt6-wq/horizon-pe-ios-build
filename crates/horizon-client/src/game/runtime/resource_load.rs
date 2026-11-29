@@ -619,16 +619,25 @@ pub(super) fn load_resources(
     let mut can_rollback = true;
     let (core, loaded_gui, resolved) = loop {
         let (ui, core) = std::thread::scope(|scope| {
-            let core = Step::spawn(scope, parallel, "core", || {
+            // On unified-memory phones, defer `core` until `load_ui` finishes and compresses its
+            // RGBA sheet (`Step::Later`) so both uncompressed RGBA heaps never overlap.
+            let core = Step::spawn(scope, parallel && !horizon_client::PHONE, "core", || {
                 // A failed pack starts core again from the game's own
                 // resources, which the world's preload must read: with packs
                 // it waits for the core that loaded.
                 let early = launch_world.filter(|_| root == vanilla_root);
-                startup::time("core", || {
+                let out = startup::time("core", || {
                     load_core(&resolved, &additional_data, role, parallel, progress, early)
-                })
+                });
+                if horizon_client::PHONE {
+                    horizon_threads::release_free_memory();
+                }
+                out
             });
             let ui = load_ui(resolved.source()).map(|ui| offer(ui, &root));
+            if horizon_client::PHONE {
+                horizon_threads::release_free_memory();
+            }
             (ui, core.join())
         });
         let failure = match (ui, core) {

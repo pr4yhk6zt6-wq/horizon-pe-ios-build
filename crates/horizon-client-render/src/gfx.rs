@@ -1708,6 +1708,8 @@ pub struct Renderer {
     pub separate_ao: bool,
     /// Shader-pack terrain pages used by post processing, retained between frames.
     pack_pages: Vec<pack_post::TerrainPage>,
+    /// Cached geometry-stage `flat.indices` bind group (buffer, layout, group).
+    pack_geometry_indices: Option<(wgpu::Buffer, wgpu::BindGroupLayout, wgpu::BindGroup)>,
     /// Camera-relative selection outline vertices, retained between frames.
     outline_edges_scratch: Vec<[f32; 6]>,
     /// Selection outline line vertices, retained between frames.
@@ -5642,6 +5644,7 @@ impl Renderer {
             pack_terrain_flat: false,
             separate_ao: false,
             pack_pages: Vec::new(),
+            pack_geometry_indices: None,
             outline_edges_scratch: Vec::new(),
             outline_lines_scratch: Vec::new(),
             debug_lines_scratch: Vec::new(),
@@ -7682,6 +7685,18 @@ impl Renderer {
         label: String,
         started: std::time::Instant,
     ) {
+        // Tear down any running or in-flight shader pack and reclaim unified GPU/CPU memory
+        // before spawning the new shader compiler worker.
+        let had_previous =
+            self.pack_loading.is_some() || self.pack_post.is_some() || self.native.is_some();
+        self.pack_loading = None;
+        self.pack_post = None;
+        self.native = None;
+        self.mirror = None;
+        self.pack_geometry_indices = None;
+        if had_previous {
+            self.reclaim_gpu_memory();
+        }
         let device = self.device.clone();
         let queue = self.queue.clone();
         let adapter = self.adapter.clone();
@@ -7753,21 +7768,25 @@ impl Renderer {
             pack_post::PackPost::new(&device, &queue, &adapter, pack(), format, world, &cancelled)
         };
         // A pack is not the game's code: a panic building it turns the pack off (#3525).
-        let thread = std::thread::Builder::new()
+        // `horizon_guest_stack::builder()` reserves 16 MiB on iOS (`IOS_WORKER_STACK`) and guest
+        // headroom on desktop/64-bit Android so naga's recursive GLSL/MSL front/back ends fit.
+        let thread = horizon_guest_stack::builder()
             .name("Shader pack".into())
-            // naga's GLSL front end recurses into a pack's longest expressions.
-            .stack_size(16 << 20)
-            .spawn(move || crate::crash::contain(build));
+            .spawn(move || {
+                let res = crate::crash::contain(build);
+                horizon_threads::release_free_memory();
+                res
+            });
         match thread {
             Ok(thread) => {
                 // The last pack doesn't draw this dimension meanwhile.
                 self.pack_post = None;
                 self.pack_loading = Some(PackLoading {
                     dimension,
-                    thread,
+                    thread: Some(thread),
                     label,
                     started,
-                    _cancel: CancelOnDrop(cancel),
+                    cancel,
                 });
             }
             Err(e) => {
@@ -7790,11 +7809,11 @@ impl Renderer {
         std::time::Instant,
         std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused>,
     )> {
-        if !self.pack_loading.as_ref()?.thread.is_finished() {
+        if !self.pack_loading.as_ref()?.thread.as_ref()?.is_finished() {
             return None;
         }
-        let loading = self.pack_loading.take()?;
-        let built = match loading.thread.join() {
+        let mut loading = self.pack_loading.take()?;
+        let built = match loading.thread.take()?.join() {
             Ok(Ok(built)) => built,
             Ok(Err(panic)) => Err(pack_post::Refused {
                 reason: format!("building it panicked: {panic}"),
@@ -7806,19 +7825,100 @@ impl Renderer {
             }),
         };
         let report = self.install_shader_pack(loading.dimension, built.map(Some));
-        Some((loading.dimension, loading.label, loading.started, report))
+        let label = std::mem::take(&mut loading.label);
+        Some((loading.dimension, label, loading.started, report))
     }
     /// Whether a `shaders/` pack is still building (`load_shader_pack`).
     pub fn shader_pack_loading(&self) -> bool {
         self.pack_loading.is_some()
     }
+    /// Waits briefly for wgpu to triage deferred Metal/Vulkan resource destructions and returns
+    /// freed allocator/zone pages to the OS.
+    pub fn reclaim_gpu_memory(&self) {
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(5)),
+        });
+        horizon_threads::release_free_memory();
+    }
+    /// Whether `layers` block textures fit on this renderer's adapter (`check_layers`).
+    pub fn can_reload_layers(&self, layers: u32) -> bool {
+        check_layers(&self.adapter, layers).is_ok()
+    }
+    /// Releases transient GPU caches and, when `destructive` is set, destroys the old pack's
+    /// heavy textures and section arenas before building its replacement so unified memory does
+    /// not hold both renderers' textures at once.
+    pub fn evict_for_reload(&mut self, destructive: bool) {
+        self.drop_shader_packs();
+        self.menu_blur = None;
+        self.post_effects = None;
+        self.oit = None;
+        if destructive {
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(5)),
+            });
+            self.clear_sections(self.layout);
+            self.lods.clear();
+            self.lod_pending = None;
+            for tex in self.sprite_textures.drain(..) {
+                tex.destroy();
+            }
+            if let Some(maps) = self.pbr_maps.take() {
+                for pair in maps {
+                    for tex in pair {
+                        tex.destroy();
+                    }
+                }
+            }
+            for slot in &mut self.shared_material_maps {
+                if let Some(tex) = slot.take() {
+                    tex.destroy();
+                }
+            }
+            if let Some(tex) = self.hud.atlas_texture.take() {
+                tex.destroy();
+            }
+        }
+        self.reclaim_gpu_memory();
+    }
+    /// Purges optional render targets and allocator caches on an OS low-memory warning.
+    pub fn on_memory_warning(&mut self) {
+        self.menu_blur = None;
+        self.post_effects = None;
+        self.oit = None;
+        self.pack_pages.clear();
+        self.pack_pages.shrink_to_fit();
+        self.pack_entity_rest.clear();
+        self.pack_entity_rest.shrink_to_fit();
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        horizon_threads::release_free_memory();
+    }
     /// Drops the running shader pack, of either kind.
     pub fn drop_shader_packs(&mut self) {
+        let had_resources = self.pack_loading.is_some()
+            || self.pack_post.is_some()
+            || self.native.is_some()
+            || self.pack_atlas.is_some()
+            || self.pack_material_atlases.is_some()
+            || self.mirror.is_some()
+            || self.pack_weather.is_some();
         self.pack_loading = None;
         self.pack_post = None;
         self.native = None;
         self.pack_atlas = None;
+        self.pack_material_atlases = None;
+        self.mirror = None;
+        self.pack_weather = None;
+        self.pack_geometry_indices = None;
+        self.pack_pages.clear();
+        self.pack_pages.shrink_to_fit();
+        self.pack_entity_rest.clear();
+        self.pack_entity_rest.shrink_to_fit();
         self.separate_ao = false;
+        if had_resources {
+            self.reclaim_gpu_memory();
+        }
     }
     /// Sets whether shader pack terrain inputs pass vertex alpha to `hz_Color.a` (`separateAo=true`).
     pub fn set_separate_ao(&mut self, separate_ao: bool) {
@@ -7859,7 +7959,9 @@ impl Renderer {
             );
         }
         let Some((report, constants, sprite_tags, sprite_materials, lights)) = pack else {
-            self.native = None;
+            if self.native.take().is_some() {
+                self.reclaim_gpu_memory();
+            }
             return Ok(Vec::new());
         };
         // Hardware ray tracing needs a ray-query device: refuse the pack with its name
@@ -7870,6 +7972,26 @@ impl Renderer {
                  this device offers no ray queries",
                 report.manifest.name
             ));
+        }
+        // On phones, release the outgoing Iris or native shader pack first so unified memory
+        // never holds two shader packs' shadow maps, targets and pipelines simultaneously.
+        if crate::PHONE {
+            let had_previous = self.pack_loading.is_some()
+                || self.pack_post.is_some()
+                || self.pack_atlas.is_some()
+                || self.pack_material_atlases.is_some()
+                || self.native.is_some();
+            self.pack_loading = None;
+            self.pack_post = None;
+            self.pack_atlas = None;
+            self.pack_material_atlases = None;
+            self.mirror = None;
+            self.pack_weather = None;
+            self.pack_geometry_indices = None;
+            self.native = None;
+            if had_previous {
+                self.reclaim_gpu_memory();
+            }
         }
         // The TLAS the pack's bind groups share: created empty here, filled as sections
         // build BLASes. The object is stable, so the groups stay valid across rebuilds.
@@ -7901,11 +8023,21 @@ impl Renderer {
         )?;
         self.native = pack.draws().then_some(pack);
         if self.native.is_some() {
+            let had_iris = self.pack_loading.is_some()
+                || self.pack_post.is_some()
+                || self.pack_atlas.is_some()
+                || self.pack_material_atlases.is_some();
             self.pack_post = None;
             self.pack_loading = None;
             self.pack_atlas = None;
             self.pack_material_atlases = None;
+            self.pack_weather = None;
+            self.pack_geometry_indices = None;
+            if had_iris {
+                self.reclaim_gpu_memory();
+            }
         }
+        horizon_threads::release_free_memory();
         Ok(labels)
     }
     /// Whether the packs loaded from now on draw terrain's depth before shading it.
@@ -7952,8 +8084,12 @@ impl Renderer {
         // Other draws need the grid.
         if !flat && self.pack_atlas.as_ref().is_some_and(|a| a.is_stitched()) {
             self.pack_atlas = None;
+            self.pack_material_atlases = None;
         }
         if self.pack_atlas.is_none() {
+            if self.pack_material_atlases.take().is_some() {
+                let _ = self.device.poll(wgpu::PollType::Poll);
+            }
             let mut encoder = self.device.create_command_encoder(&Default::default());
             let layers = self
                 .sprite_textures
@@ -8998,7 +9134,7 @@ impl Renderer {
             .and_then(|p| p.shadow_view(frame))
             .or_else(|| {
                 // One of Horizon's own packs with `[shadow]` uses the same lists.
-                let native = self.native.as_ref().filter(|_| !frame.title)?;
+                let native = self.native.as_mut().filter(|_| !frame.title)?;
                 native.shadow.as_ref()?;
                 native.frame.shadow_view(frame)
             })
@@ -9046,6 +9182,7 @@ impl Renderer {
             && !frame.title
             && !pack_terrain
             && shadow_view.is_none()
+            && !self.native_shadow()
             && mirror_plane.is_none()
             && !displaced;
         #[cfg(debug_assertions)]
@@ -9376,8 +9513,11 @@ impl Renderer {
         // On Metal and phones, phase 1 goes the opaque quads of every list, then the
         // cutout ones (`Part`), each solid pass drawing its own: `[..opaque_draws]`,
         // then the rest; phase 2 likewise. A fading list's quads all draw in the
-        // cutout pass.
-        let split_solid = splits_solid(&self.info);
+        // cutout pass. Shader terrain and native material stages draw unified lists.
+        let has_native_material = !frame.title
+            && !pack_terrain
+            && self.native.as_ref().is_some_and(|n| n.material.is_some());
+        let split_solid = splits_solid(&self.info) && !pack_terrain && !has_native_material;
         let parts = |fading: bool| -> &'static [(u8, Quads)] {
             match (split_solid, fading) {
                 (false, _) => &[(0, Quads::All)],
@@ -10971,7 +11111,7 @@ impl Renderer {
         // Two solid passes only where a discard costs the GPU its hidden surface
         // removal: Apple's tiled GPUs, behind Metal, and Adreno's Vulkan (`splits_solid`).
         // Elsewhere the second pass would double the solid draw calls and vertex work.
-        let split_solid = splits_solid(&self.info);
+        let split_solid = splits_solid(&self.info) && !pack_terrain && material.is_none();
         // What this frame's instances allow its two solid passes (`solid_paths`).
         let sdr_paths = (self.cutout_sdr_on && !hdr)
             .then_some(self.solid_paths_sdr.as_ref())
@@ -12238,6 +12378,25 @@ impl Renderer {
             };
             post.set_weather(weather);
             let flat = self.flat.as_ref().filter(|_| flat_frame);
+            if let (Some(flat), Some(layout)) = (flat, post.indices_layout()) {
+                let stale = self
+                    .pack_geometry_indices
+                    .as_ref()
+                    .is_none_or(|(b, l, _)| *b != flat.indices || l != layout);
+                if stale {
+                    let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Shader pack geometry indices"),
+                        layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: flat.indices.as_entire_binding(),
+                        }],
+                    });
+                    self.pack_geometry_indices =
+                        Some((flat.indices.clone(), layout.clone(), group));
+                }
+            }
+            let cached_geometry_indices = self.pack_geometry_indices.as_ref().map(|(_, _, g)| g);
             self.pack_pages.clear();
             if flat.is_some() && (pack_draws_terrain || pack_draws_shadow) {
                 self.pack_pages.extend(
@@ -12272,16 +12431,24 @@ impl Renderer {
                             };
                             match geometry {
                                 Some((instances, layout)) => {
-                                    let indices =
-                                        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                            label: Some("Shader pack geometry indices"),
-                                            layout,
-                                            entries: &[wgpu::BindGroupEntry {
-                                                binding: 0,
-                                                resource: flat.indices.as_entire_binding(),
-                                            }],
-                                        });
-                                    rp.set_bind_group(5, &indices, &[]);
+                                    let owned;
+                                    let indices = match cached_geometry_indices {
+                                        Some(group) => group,
+                                        None => {
+                                            owned = self.device.create_bind_group(
+                                                &wgpu::BindGroupDescriptor {
+                                                    label: Some("Shader pack geometry indices"),
+                                                    layout,
+                                                    entries: &[wgpu::BindGroupEntry {
+                                                        binding: 0,
+                                                        resource: flat.indices.as_entire_binding(),
+                                                    }],
+                                                },
+                                            );
+                                            &owned
+                                        }
+                                    };
+                                    rp.set_bind_group(5, indices, &[]);
                                     let vertices =
                                         flat_vertices(&self.arena, self.translucent_arena.as_ref());
                                     flat.draw_geometry(rp, calls, vertices, page, instances);
@@ -15975,21 +16142,26 @@ mod shadow_caster_tests {
 /// the next program instead of compiling the rest for nothing.
 struct PackLoading {
     dimension: i32,
-    /// Held to be dropped with it: that cancels the build.
-    _cancel: CancelOnDrop,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[allow(clippy::type_complexity)]
-    thread: std::thread::JoinHandle<
-        std::result::Result<std::result::Result<pack_post::PackPost, pack_post::Refused>, String>,
+    thread: Option<
+        std::thread::JoinHandle<
+            std::result::Result<
+                std::result::Result<pack_post::PackPost, pack_post::Refused>,
+                String,
+            >,
+        >,
     >,
     label: String,
     started: std::time::Instant,
 }
 
-/// Sets its flag when dropped: `PackLoading`'s cancel, which `PackPost::new` checks per program.
-struct CancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for CancelOnDrop {
+impl Drop for PackLoading {
     fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }

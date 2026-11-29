@@ -97,16 +97,31 @@ impl Faces {
 /// The faces' files decoded, side by side, into one array of six layers of
 /// equal squares.
 fn decode_faces(files: &[Vec<u8>]) -> Result<(u32, Vec<u8>)> {
-    let decoded: Vec<_> = std::thread::scope(|scope| {
-        let threads: Vec<_> = files
+    let decoded: Vec<_> = if crate::PHONE {
+        // Sequential on phones to avoid 6 simultaneous high-resolution PNG buffers in unified RAM.
+        let out = files
             .iter()
-            .map(|file| scope.spawn(|| decode_bytes(file).map_err(|e| e.to_string())))
+            .map(|file| decode_bytes(file).map_err(|e| e.to_string()))
             .collect();
-        threads
-            .into_iter()
-            .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-            .collect()
-    });
+        horizon_threads::release_free_memory();
+        out
+    } else {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = files
+                .iter()
+                .map(|file| {
+                    horizon_guest_stack::builder()
+                        .name("panorama".into())
+                        .spawn_scoped(scope, || decode_bytes(file).map_err(|e| e.to_string()))
+                        .expect("panorama worker")
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        })
+    };
     let mut size = 0;
     let mut texels = Vec::new();
     for (face, image) in FACE_ORDER.iter().zip(decoded) {

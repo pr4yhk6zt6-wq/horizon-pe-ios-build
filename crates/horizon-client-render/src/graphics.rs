@@ -1143,7 +1143,7 @@ impl Graphics {
             hdr_lighting: true,
             hdr_failed_start: None,
             battery: false,
-            shadow_cache: false,
+            shadow_cache: crate::PHONE,
             api: GraphicsApi::Auto,
             translucent_batching: true,
             hdr_smooth_gradients: true,

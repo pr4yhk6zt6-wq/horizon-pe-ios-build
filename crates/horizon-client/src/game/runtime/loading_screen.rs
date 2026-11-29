@@ -880,12 +880,14 @@ impl Loading {
         }
         let parts = parts.into_owned();
         let generation = loaded.pack.render.generation;
-        let thread = std::thread::Builder::new()
+        let thread = horizon_guest_stack::builder()
             .name("world-renderer".into())
             .spawn(move || {
-                startup::time("renderer.world", || parts.build(None, Some(lent)))
+                let res = startup::time("renderer.world", || parts.build(None, Some(lent)))
                     .map(|(renderer, pixels)| (renderer, pixels.into_owned()))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
+                horizon_threads::release_free_memory();
+                res
             })?;
         self.world_renderer = Some(WorldRenderer::Building {
             thread,
@@ -893,6 +895,31 @@ impl Loading {
             atlas,
         });
         Ok(())
+    }
+    /// Stops any prebuilt or in-flight world renderer before a title-screen pack reload so the
+    /// outgoing renderer neither overlaps the reload in unified memory nor survives with stale
+    /// sprite indices.
+    pub(in crate::game) fn drop_world_renderer(&mut self) {
+        match self.world_renderer.take() {
+            Some(WorldRenderer::Built(mut renderer)) => {
+                renderer.evict_for_reload(horizon_client::PHONE);
+                drop(renderer);
+                horizon_threads::release_free_memory();
+            }
+            Some(WorldRenderer::Building { thread, atlas, .. }) => {
+                if let Ok(Ok((mut renderer, pixels))) = thread.join() {
+                    if let Some(gui) = &mut self.gui
+                        && atlas == Some(gui.atlas.revision)
+                    {
+                        gui.atlas.pixels = pixels;
+                    }
+                    renderer.evict_for_reload(horizon_client::PHONE);
+                    drop(renderer);
+                }
+                horizon_threads::release_free_memory();
+            }
+            None => {}
+        }
     }
     /// Starts the world's renderer once the resources are in, and takes it when its thread is
     /// done.
@@ -1001,7 +1028,7 @@ impl Loading {
         // StartupMenu owns world selection until it can hand it to Game.
         options.world = None;
         options.server = None;
-        let gui = self.gui.take().ok_or("missing menu bundle")?;
+        let mut gui = self.gui.take().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
         let filtering = (
             self.settings.file.int("textureFiltering"),
@@ -1059,6 +1086,10 @@ impl Loading {
             }
         };
         drop(renderer_step);
+        if horizon_client::PHONE {
+            gui.atlas.material_maps = Default::default();
+            horizon_threads::release_free_memory();
+        }
         log::info!(
             "Horizon: world renderer ready after {} ms",
             self.started.elapsed().as_millis()
@@ -1224,6 +1255,19 @@ impl ApplicationHandler for App {
         match self {
             App::Loading(loading) => loading.suspended(),
             App::Ready(game) => game.suspended(event_loop),
+        }
+    }
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        log::warn!("Horizon: OS low-memory warning received; releasing free caches");
+        match self {
+            App::Loading(loading) => {
+                if let Some(r) = &mut loading.renderer {
+                    r.on_memory_warning();
+                } else {
+                    horizon_threads::release_free_memory();
+                }
+            }
+            App::Ready(game) => game.memory_warning(event_loop),
         }
     }
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {

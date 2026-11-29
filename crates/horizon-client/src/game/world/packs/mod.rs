@@ -494,9 +494,27 @@ impl Game<'_> {
         self.creative_screen.set_pack_modifiers(tab_modifiers);
         let standalone_geometry =
             super::native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);
-        // Keep the working GPU resources, and hand its window surface over.
+        let filtering = (
+            self.settings.file.int("textureFiltering"),
+            self.settings.file.int("maxAnisotropyBit"),
+        );
+        // Pre-validate glint atlas and adapter layer limits before evicting the outgoing
+        // renderer's textures on unified-memory phones.
+        if let Some(old) = &self.renderer {
+            pack.item_renderer
+                .prepare_glint_atlas(old.device.limits().max_texture_dimension_2d, filtering)?;
+        }
+        let destructive_evict = horizon_client::PHONE
+            && pack.render.mod_pipelines.built().is_empty()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.can_reload_layers(pack.render.texture_layers));
+        // Keep the working GPU device, release its window surface, and evict replaceable GPU
+        // allocations before uploading the new pack's atlases.
         if let Some(renderer) = &mut self.renderer {
             renderer.release_surface();
+            renderer.evict_for_reload(destructive_evict);
         }
         let renderer = match self
             .window
@@ -518,10 +536,7 @@ impl Game<'_> {
                         .as_ref()
                         .map(|r| r.display_reading())
                         .unwrap_or_default(),
-                    (
-                        self.settings.file.int("textureFiltering"),
-                        self.settings.file.int("maxAnisotropyBit"),
-                    ),
+                    filtering,
                 )
             })
             .transpose()
@@ -661,12 +676,18 @@ impl Game<'_> {
         if let Some(mut renderer) = renderer {
             // The old one's size: a splitscreen player's view is smaller than the window the new
             // one was sized from (it drew a window-sized frame into the view, cut off).
-            if let Some(old) = &self.renderer {
+            if let Some(old) = self.renderer.take() {
                 renderer.resize(old.config.width, old.config.height);
+                drop(old);
             }
+            renderer.reclaim_gpu_memory();
             self.renderer = Some(renderer);
+            if horizon_client::PHONE {
+                self.gui.atlas.material_maps = Default::default();
+            }
             self.apply_ui_settings();
         }
+        horizon_threads::release_free_memory();
         // Horizon's own shader pack is built again: its sprite tags name the old atlas's
         // layers, and a new renderer runs no pack.
         self.native_shaders = super::native_shaders::NativeShaders::picking(&std::mem::take(
@@ -725,29 +746,63 @@ pub(super) fn stage_pack(
     let mod_image = horizon_client_render::render_slots::world_drawn_hooked();
     // The sound events, the GUI sprites' metadata and the language are read here too, not in
     // the frame that applies the reload (about 20 ms of it).
-    let (render, atlas, panorama, (sounds, ui_metadata, language)) = std::thread::scope(|s| {
-        let atlas = super::resource_load::named_scope(s, "pack-assets", || {
-            HudAtlas::build_over_with_image(&source, &source, mod_image).map_err(|e| e.to_string())
-        });
-        let panorama = super::resource_load::named_scope(s, "pack-assets", || {
-            horizon_client::gfx::panorama::Faces::load(&source, &source)
-        });
-        let small = super::resource_load::named_scope(s, "pack-assets", || {
+    // On unified-memory phones, run the GUI atlas build (which LZ4-compresses its RGBA sheet at
+    // the end) before `assets.reload` so 20+ worker threads do not hold both uncompressed RGBA
+    // heaps simultaneously.
+    let (render, atlas, panorama, (sounds, ui_metadata, language)) = if horizon_client::PHONE {
+        let (atlas, panorama, small) = std::thread::scope(|s| {
+            let atlas = super::resource_load::named_scope(s, "pack-assets", || {
+                HudAtlas::build_over_with_image(&source, &source, mod_image)
+                    .map_err(|e| e.to_string())
+            });
+            let panorama = super::resource_load::named_scope(s, "pack-assets", || {
+                horizon_client::gfx::panorama::Faces::load(&source, &source)
+            });
+            let small = super::resource_load::named_scope(s, "pack-assets", || {
+                (
+                    horizon_client::sound_events::SoundRegistry::load(&source),
+                    horizon_client::ui::read_metadata(&source),
+                    lang::Language::load(&[&source], &lang::code()),
+                )
+            });
             (
-                horizon_client::sound_events::SoundRegistry::load(&source),
-                horizon_client::ui::read_metadata(&source),
-                lang::Language::load(&[&source], &lang::code()),
+                atlas.join(),
+                panorama.join(),
+                small
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
             )
         });
-        (
-            assets.reload(&resource_root),
-            atlas.join(),
-            panorama.join(),
-            small
-                .join()
-                .unwrap_or_else(|p| std::panic::resume_unwind(p)),
-        )
-    });
+        horizon_threads::release_free_memory();
+        let render = assets.reload(&resource_root);
+        horizon_threads::release_free_memory();
+        (render, atlas, panorama, small)
+    } else {
+        std::thread::scope(|s| {
+            let atlas = super::resource_load::named_scope(s, "pack-assets", || {
+                HudAtlas::build_over_with_image(&source, &source, mod_image)
+                    .map_err(|e| e.to_string())
+            });
+            let panorama = super::resource_load::named_scope(s, "pack-assets", || {
+                horizon_client::gfx::panorama::Faces::load(&source, &source)
+            });
+            let small = super::resource_load::named_scope(s, "pack-assets", || {
+                (
+                    horizon_client::sound_events::SoundRegistry::load(&source),
+                    horizon_client::ui::read_metadata(&source),
+                    lang::Language::load(&[&source], &lang::code()),
+                )
+            });
+            (
+                assets.reload(&resource_root),
+                atlas.join(),
+                panorama.join(),
+                small
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+            )
+        })
+    };
     let render = Arc::new(render?);
     let mut atlas = atlas.unwrap_or_else(|p| std::panic::resume_unwind(p))?;
     atlas.font.uniform = force_unicode;

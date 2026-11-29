@@ -171,6 +171,36 @@ pub(super) fn active_pack<'a>(picked: &'a str, mods: &ModList) -> &'a str {
     }
 }
 
+/// Whether `source` contains any LabPBR normal (`_n.png`) or specular (`_s.png`) companion
+/// texture alongside a base `.png` texture under `assets/*/textures/`.
+pub(in crate::game) fn source_has_labpbr_maps(
+    source: &horizon_assets::resource_source::ResourceSource,
+) -> bool {
+    let files = source.list_under("assets", &["textures"]);
+    if files.is_empty() {
+        return false;
+    }
+    let set: std::collections::HashSet<&str> = files.iter().map(String::as_str).collect();
+    files.iter().any(|path| {
+        let stem = path
+            .strip_suffix("_n.png")
+            .or_else(|| path.strip_suffix("_s.png"));
+        stem.is_some_and(|stem| set.contains(format!("{stem}.png").as_str()))
+    })
+}
+
+impl super::Game<'_> {
+    pub(in crate::game) fn has_labpbr_resource_maps(&self) -> bool {
+        if self.settings.resource_packs.is_empty()
+            && self.server_packs.active.is_empty()
+            && self.mods.selected.is_empty()
+        {
+            return false;
+        }
+        source_has_labpbr_maps(&self.pack.source)
+    }
+}
+
 /// A selected pack may read resource-pack material maps, whether native or GLSL.
 pub(super) fn picks_material_pack(settings: &horizon_client::settings::Settings) -> bool {
     let dev = std::env::var("HORIZON_SHADER_PACK").ok();
@@ -423,12 +453,15 @@ impl Game<'_> {
             }
         }
         if picked.is_empty() {
+            horizon_client::sprites::set_labpbr_maps(false);
             return PackInputs::default();
         }
         if !horizon_client::sprites::labpbr_maps() {
             horizon_client::sprites::set_labpbr_maps(true);
-            self.reload_packs();
-            return PackInputs::default();
+            if self.has_labpbr_resource_maps() {
+                self.reload_packs();
+                return PackInputs::default();
+            }
         }
         let Some((name, profile)) = self.shader_choice.clone() else {
             return PackInputs::default();

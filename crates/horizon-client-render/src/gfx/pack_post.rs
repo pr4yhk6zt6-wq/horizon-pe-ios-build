@@ -422,6 +422,8 @@ struct Pass {
     layout: wgpu::BindGroupLayout,
     ubo: wgpu::Buffer,
     block: Vec<u8>,
+    /// Last bytes uploaded to `ubo`, so unchanged pass uniform blocks skip `queue.write_buffer`.
+    last_block: Vec<u8>,
     /// Shader-declared defaults must survive a reset of the mutable upload block.
     initial_block: Vec<u8>,
     /// (index into `pack_uniforms::NAMES`, declared type, offset).
@@ -485,11 +487,17 @@ impl Pass {
     /// Back to the uniform values the pass was made with, and no bind groups.
     fn reset_history(&mut self) {
         self.block.clone_from(&self.initial_block);
+        self.last_block.clear();
         self.groups.clear();
         self.portal_groups.clear();
         for compute in &mut self.compute {
             compute.reset_history();
         }
+    }
+
+    fn reads_uniform(&self, target: usize) -> bool {
+        self.uniforms.iter().any(|&(idx, _, _)| idx == Some(target))
+            || self.compute.iter().any(|c| c.reads_uniform(target))
     }
 
     fn render(&self) -> &wgpu::RenderPipeline {
@@ -514,12 +522,15 @@ struct Mips {
 struct FinalTarget {
     size: [u32; 2],
     view: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 struct Targets {
     size: [u32; 2],
     /// A and B of each buffer used.
     color: [Option<[wgpu::TextureView; 2]>; BUFFERS],
+    /// Cached bind groups presenting `colortex0` (`[0]` and `[1]`) when no `final` pass exists.
+    present_groups: [Option<wgpu::BindGroup>; 2],
     depth: wgpu::TextureView,
     depth_texture: wgpu::Texture,
     /// Pre-translucent depth for `depthtex1`, also serving `depthtex2` without a shader hand.
@@ -698,8 +709,9 @@ pub struct PackPost {
     gui_size: [u32; 2],
     /// GPU time of each pass, while the renderer asks for it (`pack_timing.rs`).
     pub timing: Option<super::pack_timing::PassTiming>,
-    /// `depthtex0` at the screen's centre, read back for `centerDepthSmooth`.
+    /// `depthtex0` at the screen's centre, read back for `centerDepthSmooth` when any pass reads it.
     center_depth: Option<super::pack_center_depth::CenterDepth>,
+    needs_center_depth: bool,
     /// `shaders.properties`' custom uniforms, after the frame's in `uniforms.values`.
     custom: horizon_shaders::Custom,
     atlas: Option<wgpu::TextureView>,
@@ -1288,7 +1300,7 @@ pub(super) struct Geometry<'a> {
 
 /// How many frames one shadow map serves: `HORIZON_SHADER_SHADOW_EVERY`, else two on a phone. The
 /// map costs the same wherever the player looks, and what casts shadows barely moves in a frame.
-fn shadow_every() -> u32 {
+pub(super) fn shadow_every() -> u32 {
     std::env::var("HORIZON_SHADER_SHADOW_EVERY")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -1481,30 +1493,63 @@ impl Job {
 /// `cancel` set stops handing out jobs: the caller then drops the pack (`PackPost::new`).
 fn compile(
     device: &wgpu::Device,
-    jobs: &[Job],
+    jobs: &mut Vec<Job>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Option<(String, String)> {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    let max_threads = if crate::PHONE { 2 } else { 8 };
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .clamp(1, 8)
+        .clamp(1, max_threads)
         .min(jobs.len().max(1));
+    let slots: Vec<std::sync::Mutex<Option<Job>>> = jobs
+        .drain(..)
+        .map(|j| std::sync::Mutex::new(Some(j)))
+        .collect();
     let next = AtomicUsize::new(0);
     let refused = std::sync::Mutex::new(None);
+    let run_worker = || {
+        while !cancel.load(Ordering::Relaxed) {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            let Some(slot) = slots.get(idx) else {
+                break;
+            };
+            let Some(job) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                continue;
+            };
+            let label = job.label().to_owned();
+            if let Err(e) = checked(device, || job.create(device)) {
+                let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
+                refused.get_or_insert((label, e));
+            }
+            drop(job);
+        }
+        if crate::PHONE {
+            horizon_threads::release_free_memory();
+        }
+    };
     std::thread::scope(|scope| {
+        let mut spawned = 0;
         for _ in 0..threads {
-            scope.spawn(|| {
-                while !cancel.load(Ordering::Relaxed)
-                    && let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    if let Err(e) = checked(device, || job.create(device)) {
-                        let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
-                        refused.get_or_insert((job.label().to_owned(), e));
-                    }
-                }
-            });
+            if horizon_guest_stack::builder()
+                .name("shader-compile".into())
+                .spawn_scoped(scope, run_worker)
+                .is_ok()
+            {
+                spawned += 1;
+            }
+        }
+        if spawned == 0 {
+            run_worker();
         }
     });
+    jobs.extend(
+        slots
+            .into_iter()
+            .filter_map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())),
+    );
+    let _ = device.poll(wgpu::PollType::Poll);
+    horizon_threads::release_free_memory();
     refused.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -2227,6 +2272,7 @@ fn build_pass(
             mapped_at_creation: false,
         }),
         block: interface.initial_values.clone(),
+        last_block: Vec::new(),
         initial_block: interface.initial_values.clone(),
         uniforms: interface
             .uniforms
@@ -2364,6 +2410,7 @@ fn build_compute(
             mapped_at_creation: false,
         }),
         block: interface.initial_values.clone(),
+        last_block: Vec::new(),
         initial_block: interface.initial_values.clone(),
         uniforms: interface
             .uniforms
@@ -2460,22 +2507,28 @@ impl PackPost {
     ) -> Result<Self, Refused> {
         use std::sync::atomic::Ordering;
         let spare = (post.clone(), world.clone());
-        let (built, jobs) = Self::build(device, queue, adapter, post, screen, world, true, cancel)?;
-        let refused = compile(device, &jobs, cancel);
+        let (built, mut jobs) =
+            Self::build(device, queue, adapter, post, screen, world, true, cancel)?;
+        let refused = compile(device, &mut jobs, cancel);
+        drop(jobs);
         // Some pipelines may be left unmade: the pack can't draw.
         if cancel.load(Ordering::Relaxed) {
             return Err(Refused::cancelled(built.notes));
         }
         let Some((program, refused)) = refused else {
+            drop(spare);
+            horizon_threads::release_free_memory();
             return Ok(built);
         };
         log::warn!(
             "shader pack: {program} was refused ({refused}): building it again a program at a time"
         );
-        drop((built, jobs));
+        drop(built);
         let (post, world) = spare;
-        Self::build(device, queue, adapter, post, screen, world, false, cancel)
-            .map(|(built, _)| built)
+        let built = Self::build(device, queue, adapter, post, screen, world, false, cancel)
+            .map(|(built, _)| built);
+        horizon_threads::release_free_memory();
+        built
     }
 
     /// `new`'s work: with `defer`, the pipelines are left to make (the jobs returned).
@@ -3466,6 +3519,7 @@ impl PackPost {
             gui_size: world.gui_size,
             timing: None,
             center_depth: None,
+            needs_center_depth: false,
             custom,
             atlas: world.atlas.as_ref().map(|a| a.0.clone()),
             material_maps: world.material_maps,
@@ -3599,11 +3653,50 @@ impl PackPost {
             },
             shadow_cache: Default::default(),
         };
+        let mut built = built;
+        built.needs_center_depth = pack_uniforms::NAMES
+            .iter()
+            .position(|&name| name == "centerDepthSmooth")
+            .is_some_and(|idx| built.any_pass_reads_uniform(idx));
         Ok((built, jobs))
+    }
+
+    pub(super) fn indices_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.indices.as_ref()
+    }
+
+    fn any_pass_reads_uniform(&self, target: usize) -> bool {
+        let sky = self
+            .sky
+            .iter()
+            .flat_map(|s| s.basic.iter().chain(&s.textured));
+        let entities = self
+            .entities
+            .iter()
+            .flat_map(|e| e.passes.iter().chain(&e.shadow).flatten());
+        self.passes
+            .iter()
+            .chain(&self.terrain)
+            .chain(&self.terrain_cutout)
+            .chain(&self.water)
+            .chain(sky)
+            .chain(entities)
+            .chain(&self.clouds)
+            .chain(&self.lines)
+            .chain(self.weather.iter().flatten())
+            .chain(self.hand.iter().map(|h| &h.0))
+            .chain(&self.hand_water)
+            .chain(&self.shadow_terrain)
+            .chain(&self.shadow_water)
+            .chain(&self.shadow_comp)
+            .any(|pass| pass.reads_uniform(target))
     }
 
     /// `Renderer::finish_sequence_frame`: the centre depth the finished frame copied.
     pub fn take_center_depth(&mut self, device: &wgpu::Device) -> Result<(), String> {
+        if !self.needs_center_depth {
+            return Ok(());
+        }
         self.center_depth
             .as_mut()
             .ok_or("the shader pack copied no centre depth")?
@@ -3662,6 +3755,7 @@ impl PackPost {
             .chain(&mut self.lines)
             .chain(self.weather.iter_mut().flatten())
             .chain(self.hand.iter_mut().map(|h| &mut h.0))
+            .chain(&mut self.hand_water)
             .chain(&mut self.shadow_terrain)
             .chain(&mut self.shadow_water)
             .chain(&mut self.shadow_comp)
@@ -3731,8 +3825,10 @@ impl PackPost {
                 v.write(ty, &mut pass.block, *offset as usize);
             }
         }
-        if !pass.block.is_empty() {
+        if !pass.block.is_empty() && pass.last_block.as_slice() != pass.block.as_slice() {
             queue.write_buffer(&pass.ubo, 0, &pass.block);
+            pass.last_block.clear();
+            pass.last_block.extend_from_slice(&pass.block);
         }
         let targets = self.targets.as_ref().expect("resized");
         let shadow = self.shadow_targets.as_ref();
@@ -5163,6 +5259,7 @@ impl PackPost {
             sizes,
             scratch,
             color,
+            present_groups: [None, None],
             depth: depth_texture.create_view(&Default::default()),
             depth_texture,
             depth1,
@@ -5344,7 +5441,12 @@ impl PackPost {
             hf.hash(&mut hasher);
         }
         for color in &shadow.colors {
-            format!("{:?}", color.format).hash(&mut hasher);
+            (
+                color.format.channels,
+                color.format.bits,
+                std::mem::discriminant(&color.format.kind),
+            )
+                .hash(&mut hasher);
             color.clear.hash(&mut hasher);
             if let Some(cc) = color.clear_color {
                 for c in cc {
@@ -5464,10 +5566,22 @@ impl PackPost {
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 });
-                self.final_target = Some(FinalTarget {
-                    size,
-                    view: texture.create_view(&Default::default()),
+                let view = texture.create_view(&Default::default());
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Shader pack final"),
+                    layout: &self.upscale.1,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.linear),
+                        },
+                    ],
                 });
+                self.final_target = Some(FinalTarget { size, view, group });
             }
             self.final_target.as_ref().map(|t| t.view.clone())
         } else {
@@ -5505,10 +5619,13 @@ impl PackPost {
         if let Some(t) = &mut self.timing {
             t.begin(device, queue);
         }
-        self.uniforms.center_depth_raw = self
-            .center_depth
-            .get_or_insert_with(|| super::pack_center_depth::CenterDepth::new(device))
-            .collect(device);
+        self.uniforms.center_depth_raw = if self.needs_center_depth {
+            self.center_depth
+                .get_or_insert_with(|| super::pack_center_depth::CenterDepth::new(device))
+                .collect(device)
+        } else {
+            None
+        };
         self.uniforms.update(frame, inputs, size);
         // `smooth` starts on the first frame that knows the camera's biome.
         self.custom.world_frame(inputs.biome_known);
@@ -5852,33 +5969,32 @@ impl PackPost {
         if !water_drawn {
             self.draw_translucent(device, queue, encoder, size, terrain);
         }
-        let targets = self.targets.as_ref().expect("resized");
+        let targets = self.targets.as_mut().expect("resized");
         // depthtex0 as the frame leaves it, for next frames' `centerDepthSmooth`.
-        if let Some(center) = &mut self.center_depth {
+        if self.needs_center_depth
+            && let Some(center) = &mut self.center_depth
+        {
             center.copy(device, encoder, &targets.depth_texture);
         }
-        let view = |m: u16, i: usize, alt: bool| {
-            targets.color[i]
-                .as_ref()
-                .map(|t| &t[main(m, i) ^ usize::from(alt)])
-        };
         // Without `final`, colortex0 holds floats (`new` refuses an integer one).
         if !shown {
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Shader pack colortex0"),
-                layout: &self.copy.1,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(
-                            view(self.main, 0, false).expect("colortex0"),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.linear),
-                    },
-                ],
+            let side = main(self.main, 0);
+            let group: &wgpu::BindGroup = targets.present_groups[side].get_or_insert_with(|| {
+                let source = &targets.color[0].as_ref().expect("colortex0")[side];
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Shader pack colortex0"),
+                    layout: &self.copy.1,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.linear),
+                        },
+                    ],
+                })
             });
             let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Shader pack colortex0"),
@@ -5886,24 +6002,12 @@ impl PackPost {
                 ..Default::default()
             });
             rp.set_pipeline(&self.copy.0);
-            rp.set_bind_group(0, &group, &[]);
+            rp.set_bind_group(0, group, &[]);
             rp.draw(0..3, 0..1);
-        } else if let Some(picture) = &final_view {
+        } else if final_view.is_some()
+            && let Some(final_target) = &self.final_target
+        {
             // The picture at the world's size onto the window: one upscale, smoothly.
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Shader pack final"),
-                layout: &self.upscale.1,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(picture),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.linear),
-                    },
-                ],
-            });
             let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Shader pack final"),
                 color_attachments: &[attach(screen, overwrite)],
@@ -5911,7 +6015,7 @@ impl PackPost {
                 ..Default::default()
             });
             rp.set_pipeline(&self.upscale.0);
-            rp.set_bind_group(0, &group, &[]);
+            rp.set_bind_group(0, &final_target.group, &[]);
             rp.draw(0..3, 0..1);
         }
     }
@@ -6028,13 +6132,13 @@ mod tests {
         };
         let plain = "@compute @workgroup_size(1) fn main() {}";
         let go = std::sync::atomic::AtomicBool::new(false);
-        let (slots, jobs): (Vec<_>, Vec<_>) = (0..12)
+        let (slots, mut jobs): (Vec<_>, Vec<_>) = (0..12)
             .map(|i| job(&format!("composite{i}"), module(plain)))
             .unzip();
         // Cancelled before it starts: nothing is made (`new` then drops the pack).
-        assert_eq!(compile(&device, &jobs, &true.into()), None);
+        assert_eq!(compile(&device, &mut jobs, &true.into()), None);
         assert!(slots.iter().all(|s| s.get().is_none()));
-        assert_eq!(compile(&device, &jobs, &go), None);
+        assert_eq!(compile(&device, &mut jobs, &go), None);
         assert!(slots.iter().all(|s| s.get().is_some()));
         // A binding the layout doesn't have: wgpu refuses the pipeline.
         let bound = "@group(0) @binding(0) var<storage, read_write> b: array<u32>;\n\
@@ -6043,7 +6147,7 @@ mod tests {
         let (slots, mut jobs): (Vec<_>, Vec<_>) =
             (0..4).map(|i| job(&format!("c{i}"), module(plain))).unzip();
         jobs.insert(2, bad);
-        let (program, _why) = compile(&device, &jobs, &go).expect("the pipeline is refused");
+        let (program, _why) = compile(&device, &mut jobs, &go).expect("the pipeline is refused");
         assert_eq!(program, "deferred3");
         // The refusal stops none of the others: they are all made.
         assert!(slots.iter().all(|s| s.get().is_some()));
