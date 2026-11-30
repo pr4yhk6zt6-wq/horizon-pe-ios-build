@@ -179,7 +179,9 @@ pub fn install() {
         library_dir,
         asset,
         keep_working,
-        frame_rate_range: horizon_gamecontroller::set_frame_rate_range,
+        frame_rate_range: |max_fps| {
+            horizon_gamecontroller::set_frame_rate_range(max_fps);
+        },
     });
     crate::system_stats::set_probes(crate::system_stats::Probes {
         heap_bytes: horizon_gamecontroller::heap_in_use,
