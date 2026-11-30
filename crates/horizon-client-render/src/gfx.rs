@@ -2235,6 +2235,16 @@ fn instance_descriptor(
             &crate::logging::private_home(),
         ));
     }
+    // Metal on iPhone, iPad and macOS keeps no compiled pipelines between runs either: building
+    // them is seconds of a phone's start with a shader pack. The device reads the archive in when
+    // it opens and adds every pipeline it makes
+    // (third_party/wgpu-hal/src/metal/disk_cache.rs).
+    #[cfg(target_vendor = "apple")]
+    if descriptor.backends.contains(wgpu::Backends::METAL) {
+        wgpu::hal::metal::disk_cache::set_file(metal_pipeline_cache(
+            &crate::logging::private_home(),
+        ));
+    }
     if !cfg!(debug_assertions) && !dx12 {
         descriptor
             .flags
@@ -2257,6 +2267,12 @@ pub fn dx12_shader_cache(home: &std::path::Path) -> std::path::PathBuf {
 /// (`logging::private_home`).
 pub fn vulkan_pipeline_cache(home: &std::path::Path) -> std::path::PathBuf {
     home.join("cache").join("vulkan-pipelines.bin")
+}
+
+/// Where Metal keeps the pipelines it compiled (`MTLBinaryArchive`), inside the game's private
+/// folder (`logging::private_home`).
+pub fn metal_pipeline_cache(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("cache").join("metal-pipelines.bin")
 }
 
 /// The window's display connection, so the OpenGL backend creates its EGL
@@ -7406,11 +7422,16 @@ impl Renderer {
         self.start_marker = Some(marker);
     }
     /// Keeps the pipelines the driver compiled for the next start (`vulkan_pipeline_cache`): on
-    /// Android's Vulkan, written on a thread of its own; elsewhere nothing.
+    /// Android's Vulkan and on Apple's Metal (`metal_pipeline_cache`), written on a thread of its
+    /// own; elsewhere nothing.
     pub fn save_pipeline_cache(&self) {
         #[cfg(target_os = "android")]
         if self.info.backend == wgpu::Backend::Vulkan {
             wgpu::hal::vulkan::disk_cache::save();
+        }
+        #[cfg(target_vendor = "apple")]
+        if self.info.backend == wgpu::Backend::Metal {
+            wgpu::hal::metal::disk_cache::save();
         }
     }
     /// The HDR Lighting setting (`Hdr::look`).

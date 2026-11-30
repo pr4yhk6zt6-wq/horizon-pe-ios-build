@@ -23,6 +23,7 @@ end of the VS buffer table.
 mod adapter;
 mod command;
 mod conv;
+pub mod disk_cache;
 mod device;
 mod library_from_metallib;
 mod surface;
@@ -403,6 +404,13 @@ struct AdapterShared {
     private_texture_format_caps: PrivateTextureFormatCapabilities,
     settings: Settings,
     presentation_timer: time::PresentationTimer,
+    /// The pipeline archive the device opened with (`disk_cache::set_file`),
+    /// under a lock: pipelines are made on the render thread and on the
+    /// shader-pack thread at once. None without a file, or with one the device
+    /// would not read.
+    pipeline_archive: Mutex<Option<disk_cache::Archive>>,
+    /// A pipeline was added to the archive since the last [`disk_cache::save`].
+    pipeline_archive_dirty: atomic::AtomicBool,
 }
 
 #[cfg(send_sync)]
@@ -425,6 +433,8 @@ impl AdapterShared {
             device,
             settings: Settings::default(),
             presentation_timer: time::PresentationTimer::new(),
+            pipeline_archive: Mutex::new(None),
+            pipeline_archive_dirty: atomic::AtomicBool::new(false),
         }
     }
 

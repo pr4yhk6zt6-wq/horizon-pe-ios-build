@@ -1225,6 +1225,14 @@ impl Graphics {
                 &crate::logging::private_home(),
             ));
         }
+        // The pipelines Metal compiled before (`gfx::metal_pipeline_cache`) go too, for the same
+        // reason.
+        #[cfg(target_vendor = "apple")]
+        if driver_died {
+            let _ = fs::remove_file(crate::gfx::metal_pipeline_cache(
+                &crate::logging::private_home(),
+            ));
+        }
         if driver_died
             && cfg!(target_os = "android")
             // A custom GPU driver keeps Vulkan: its own start counter (gpu_drivers::note_start)

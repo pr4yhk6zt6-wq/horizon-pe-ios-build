@@ -407,6 +407,8 @@ features = [
     "NSProcessInfo",
     "NSRange",
     "NSString",
+    "NSArray",
+    "NSURL",
 ]
 optional = true
 default-features = false
@@ -417,6 +419,7 @@ features = [
     "std",
     "block2",
     "MTLAllocation",
+    "MTLBinaryArchive",
     "MTLBlitCommandEncoder",
     "MTLBlitPass",
     "MTLBuffer",

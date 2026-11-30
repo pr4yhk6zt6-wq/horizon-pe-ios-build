@@ -1815,12 +1815,26 @@ impl crate::Device for super::Device {
                 };
             }
 
-            // Create the pipeline from descriptor
+            // Create the pipeline from descriptor, looking it up in the device's
+            // pipeline archive (`disk_cache`) and adding it to it when made, so
+            // the next run compiles it no more.
+            let archive = super::disk_cache::pipeline_archive(&self.shared);
             let raw = match descriptor {
-                MetalGenericRenderPipelineDescriptor::Standard(d) => self
-                    .shared
-                    .device
-                    .newRenderPipelineStateWithDescriptor_error(&d),
+                MetalGenericRenderPipelineDescriptor::Standard(d) => {
+                    super::disk_cache::prepare(&d, &archive);
+                    let raw = self
+                        .shared
+                        .device
+                        .newRenderPipelineStateWithDescriptor_error(&d)
+                        .map_err(|e| {
+                            crate::PipelineError::Linkage(
+                                wgt::ShaderStages::VERTEX | wgt::ShaderStages::FRAGMENT,
+                                format!("new_render_pipeline_state: {e:?}"),
+                            )
+                        })?;
+                    super::disk_cache::record_render(&self.shared, &d);
+                    raw
+                }
                 MetalGenericRenderPipelineDescriptor::Mesh(d) => self
                     .shared
                     .device
@@ -1828,14 +1842,14 @@ impl crate::Device for super::Device {
                         &d,
                         MTLPipelineOption::empty(),
                         None,
-                    ),
-            }
-            .map_err(|e| {
-                crate::PipelineError::Linkage(
-                    wgt::ShaderStages::VERTEX | wgt::ShaderStages::FRAGMENT,
-                    format!("new_render_pipeline_state: {e:?}"),
-                )
-            })?;
+                    )
+                    .map_err(|e| {
+                        crate::PipelineError::Linkage(
+                            wgt::ShaderStages::VERTEX | wgt::ShaderStages::FRAGMENT,
+                            format!("new_render_pipeline_state: {e:?}"),
+                        )
+                    })?,
+            };
 
             self.counters.render_pipelines.add(1);
 
@@ -1927,6 +1941,10 @@ impl crate::Device for super::Device {
                 descriptor.setLabel(Some(&NSString::from_str(name)));
             }
 
+            super::disk_cache::prepare_compute(
+                &descriptor,
+                &super::disk_cache::pipeline_archive(&self.shared),
+            );
             let raw = self
                 .shared
                 .device
@@ -1943,6 +1961,7 @@ impl crate::Device for super::Device {
                         format!("new_compute_pipeline_state: {e:?}"),
                     )
                 })?;
+            super::disk_cache::record_compute(&self.shared, &descriptor);
 
             self.counters.compute_pipelines.add(1);
 
