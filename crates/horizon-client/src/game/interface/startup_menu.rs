@@ -979,6 +979,7 @@ impl Loading {
                             &profile,
                             &self.settings.language,
                             &horizon_shaders::Macros::standard(),
+                            self.settings.horizon.fit_shader_to_device,
                         );
                     }
                 }

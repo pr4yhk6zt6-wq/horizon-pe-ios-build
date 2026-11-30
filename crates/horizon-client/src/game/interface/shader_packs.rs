@@ -6,7 +6,7 @@
 
 use horizon_client::camera::CameraFluid;
 use horizon_client::gfx::pack_uniforms::{PackInputs, PlayerStatus};
-use horizon_client::graphics::{AUTO_PROFILE, light_shader_pack};
+use horizon_client::graphics::{AUTO_PROFILE, light_shader_pack, shader_fit_limits};
 use horizon_client::mod_list::ModList;
 use horizon_client::shader_options::ShaderOptions;
 use horizon_client::text::Text;
@@ -28,12 +28,14 @@ fn chosen_shader_options(name: &str) -> BTreeMap<String, String> {
 }
 
 /// Pack `name`'s options, screens and names in `language`, with the values the player chose. An
-/// option's default is what `profile` runs it at, so the page shows what runs.
+/// option's default is what `profile` runs it at, so the page shows what runs. `fit` says the
+/// game fits a pack to this device (`fitShaderToDevice`).
 pub(super) fn read_shader_options(
     name: &str,
     profile: &str,
     language: &str,
     macros: &Macros,
+    fit: bool,
 ) -> Option<ShaderOptions> {
     // Native options come from the manifest; the shared screen opens either kind.
     if name.starts_with("horizon:") {
@@ -53,7 +55,14 @@ pub(super) fn read_shader_options(
     let text = pack.read_text("shaders.properties").unwrap_or_default();
     let properties = Properties::parse(&text, &horizon_shaders::properties_macros(&pack, macros));
     let screens = horizon_shaders::Screens::parse(&properties, &options);
-    let running = picked_values(&properties, &options, name, profile, &BTreeMap::new());
+    let running = picked_values(
+        &properties,
+        &options,
+        name,
+        profile,
+        &BTreeMap::new(),
+        fit.then(shader_fit_limits).flatten(),
+    );
     for option in options.values_mut() {
         if let Some(value) = running.declared(&option.name, &option.default) {
             option.default = value;
@@ -296,13 +305,16 @@ impl AutoProfile {
 
 /// The pack's option values: the chosen `profile` (`LOW`), then what the player chose on the
 /// Shader Options page, which Auto's limits leave alone, then `HORIZON_SHADER_OPTIONS` lists
-/// values over it (`shadowDistance=64.0 SHADOW_QUALITY=0 !BLOOM`).
+/// values over it (`shadowDistance=64.0 SHADOW_QUALITY=0 !BLOOM`). `fit` (`graphics::shader_fit_limits`)
+/// caps the shadow settings the pack declares, on every profile, to what this device can take;
+/// Auto has capped its own already.
 fn picked_values(
     properties: &Properties,
     options: &BTreeMap<String, horizon_shaders::PackOption>,
     name: &str,
     profile: &str,
     chosen: &BTreeMap<String, String>,
+    fit: Option<(f64, f64)>,
 ) -> horizon_shaders::Values {
     let mut values = horizon_shaders::Values::default();
     if profile == AUTO_PROFILE {
@@ -342,6 +354,21 @@ fn picked_values(
     }
     if let Ok(list) = std::env::var("HORIZON_SHADER_OPTIONS") {
         values.parse_list(&list);
+    }
+    // Fit to device caps what the pack declares on this phone, whatever the profile: a cap only
+    // lowers a value above it, so a pack that declares neither says nothing.
+    if profile != AUTO_PROFILE
+        && let Some((resolution, distance)) = fit
+    {
+        values.cap("shadowMapResolution", resolution);
+        values.cap("shadowDistance", distance);
+        if options.contains_key("shadowMapResolution") || options.contains_key("shadowDistance") {
+            log::info!(
+                "shader pack {name}: Fit to device caps shadowMapResolution to {} and shadowDistance to {} (fitShaderToDevice)",
+                resolution as u32,
+                distance as u32
+            );
+        }
     }
     if !values.is_empty() {
         log::info!("shader pack {name}: option values {values:?}");
@@ -511,6 +538,11 @@ impl Game<'_> {
                             name,
                             &profile,
                             &chosen,
+                            self.settings
+                                .horizon
+                                .fit_shader_to_device
+                                .then(shader_fit_limits)
+                                .flatten(),
                         );
                         if !values.is_empty() {
                             pack.set_values(values);
@@ -798,8 +830,13 @@ impl Game<'_> {
         if let Some(renderer) = &self.renderer {
             renderer.define_pack_macros(&mut macros);
         }
-        self.settings.shader_options =
-            read_shader_options(&name, &profile, &self.settings.language, &macros);
+        self.settings.shader_options = read_shader_options(
+            &name,
+            &profile,
+            &self.settings.language,
+            &macros,
+            self.settings.horizon.fit_shader_to_device,
+        );
     }
 
     /// The Shader Options page closed with changes: they are saved, and the pack loads again.
@@ -1330,6 +1367,47 @@ mod fluid_pair_tests {
     fn terrain_reads_y_1_on_fluids_and_0_elsewhere() {
         assert_eq!(fluid_pairs(4, [1, 3]), [-1, 0, -1, 1, -1, 0, -1, 1]);
         assert_eq!(fluid_pairs(2, []), [-1, 0, -1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod picked_values_tests {
+    use super::*;
+
+    /// Fit to device caps what the pack's own profile declares, on every profile: a cap only
+    /// lowers a value above it, and without it the pack's own values stand.
+    #[test]
+    fn fit_caps_a_pack_s_own_shadow_settings() {
+        let properties = Properties::parse(
+            "profile.HIGH = shadowMapResolution=4096 shadowDistance=256.0\n",
+            &Macros::standard(),
+        );
+        let values = picked_values(
+            &properties,
+            &BTreeMap::new(),
+            "pack",
+            "HIGH",
+            &BTreeMap::new(),
+            Some((1024.0, 96.0)),
+        );
+        assert_eq!(
+            values.declared("shadowMapResolution", "4096").as_deref(),
+            Some("1024")
+        );
+        assert_eq!(
+            values.declared("shadowDistance", "256.0").as_deref(),
+            Some("96.0")
+        );
+        let values = picked_values(
+            &properties,
+            &BTreeMap::new(),
+            "pack",
+            "HIGH",
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(values.declared("shadowMapResolution", "4096"), None);
+        assert_eq!(values.declared("shadowDistance", "256.0"), None);
     }
 }
 

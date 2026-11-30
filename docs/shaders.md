@@ -66,6 +66,13 @@ away from it saves its changes, as Apply does). A `shaders/` pack's
 options are saved to `shaderpacks/<pack>.txt` (`NAME=value` lines), and the pack loads again with them, with Apply
 (shown while they differ from the saved ones) or on leaving the screen; a Horizon pack's apply at once.
 
+On a phone, **Fit to device** (`fitShaderToDevice`, in `horizon-graphics.txt`, on by default) caps what the pack
+declares about its shadows on every profile, whatever the player picked: the shadow map's side and the shadow
+distance come down to what the device can take (a Low-tier phone at 1024 and 96, a Mid one at 2048 and 128, a
+High one not at all). A cap only lowers a value above it, so a pack that declares less keeps what it declares, and
+Auto caps its own way besides. The game says in the log what it capped. Turning the setting off leaves the pack as
+it is.
+
 ## Testing a pack frame by frame
 
 A pack that keeps something from frame to frame (`history`, eased values) draws a little differently in every run,
