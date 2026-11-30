@@ -1012,6 +1012,10 @@ pub struct Graphics {
     /// pack uniforms still match. Off by default: vanilla loaders redraw every frame
     /// (or every `shadowInterval`), and a hit with a stale key shows old shadows.
     pub shadow_cache: bool,
+    /// Fit to device: a phone caps the shader pack's own shadow settings to what the device
+    /// can take, on every profile a player picks (`game/shader_packs.rs`). On by default on a
+    /// phone, and nothing on a computer.
+    pub fit_shader_to_device: bool,
     /// The graphics API (Windows only; see `GraphicsApi`).
     pub api: GraphicsApi,
     /// Translucent quads in vertex buffers of their own (`gfx`'s translucent arena), so their
@@ -1058,6 +1062,22 @@ pub fn auto_shader_scale() -> f32 {
 pub fn light_shader_pack(name: &str) -> bool {
     let name = name.replace(['-', '_', ' '], "").to_ascii_lowercase();
     name.starts_with("starlingvisuals") || name.starts_with("makeup")
+}
+
+/// What Fit to device caps the pack's own shadow settings to on this device
+/// (`game/shader_packs.rs`): the shadow map's side and the shadow distance. A phone's on every
+/// profile a player picks (Auto caps its own way); a computer leaves the pack as it is. None:
+/// nothing to cap it to.
+pub fn shader_fit_limits() -> Option<(f64, f64)> {
+    if !crate::PHONE {
+        return None;
+    }
+    use crate::system_stats::Tier;
+    match Tier::here().unwrap_or(Tier::High) {
+        Tier::High => None,
+        Tier::Mid => Some((2048.0, 128.0)),
+        Tier::Low => Some((1024.0, 96.0)),
+    }
 }
 
 impl Graphics {
@@ -1144,6 +1164,7 @@ impl Graphics {
             hdr_failed_start: None,
             battery: false,
             shadow_cache: crate::PHONE,
+            fit_shader_to_device: crate::PHONE,
             api: GraphicsApi::Auto,
             translucent_batching: true,
             hdr_smooth_gradients: true,
@@ -1391,6 +1412,7 @@ impl Graphics {
                 "hdrFailedStart" => g.hdr_failed_start = Some(value.to_owned()),
                 "batteryMode" => g.battery = flag(g.battery),
                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
+                "fitShaderToDevice" => g.fit_shader_to_device = flag(g.fit_shader_to_device),
                 "batchTranslucent" => g.translucent_batching = flag(g.translucent_batching),
                 "hdrSmoothGradients" => g.hdr_smooth_gradients = flag(g.hdr_smooth_gradients),
                 "rayTracing" => g.ray_tracing = flag(g.ray_tracing),
@@ -1491,6 +1513,10 @@ impl Graphics {
         if let Some(driver) = &self.hdr_failed_start {
             text += &format!("hdrFailedStart:{driver}\n");
         }
+        text += &format!(
+            "fitShaderToDevice:{}\n",
+            bool_text(self.fit_shader_to_device)
+        );
         text += &self.blue_map.serialize();
         text
     }
@@ -1641,6 +1667,29 @@ pub fn lift_old_mobile_resolution(s: &mut crate::settings::Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fit to device is a phone's default and a computer's off, and the file round trips it: a
+    /// saved false stays off, and a file that says nothing keeps the default.
+    #[test]
+    fn fit_shader_to_device_round_trips() {
+        assert!(!Graphics::desktop_default().fit_shader_to_device);
+        if !crate::PHONE {
+            assert!(!Graphics::default().fit_shader_to_device);
+        }
+        let dir = std::env::temp_dir().join(format!("horizon-fit-shader-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut g = Graphics::default();
+        g.fit_shader_to_device = false;
+        g.save(&dir);
+        let read = Graphics::parse(&fs::read_to_string(dir.join(FILE)).unwrap());
+        assert!(!read.fit_shader_to_device);
+        // The file's own word wins over the default, whatever it was.
+        assert!(Graphics::parse("fitShaderToDevice:true\n").fit_shader_to_device);
+        // Nothing the file says keeps the default: a phone's on.
+        assert_eq!(Graphics::parse("").fit_shader_to_device, crate::PHONE,);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_phone_turns_the_savings_on_once_and_a_later_choice_stays() {
