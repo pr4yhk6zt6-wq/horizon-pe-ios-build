@@ -13,7 +13,7 @@ use horizon_client::text::Text;
 use horizon_shader_api::Api;
 use horizon_shaders::{
     BlockIds, CacheKey, Macros, Pack, Properties, dimension_folder_named, load_post,
-    load_post_cache, prune_post_cache, save_post_cache,
+    load_post_cache, prune_post_cache, save_post_cache, shader_fit_limits,
 };
 
 use super::native_shaders::{fingerprint, outcome, refused, remember};
