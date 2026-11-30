@@ -262,3 +262,35 @@ pub(super) fn record_compute(
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file the run names is the file it keeps: only the first call counts, as the
+    /// descriptor names one file and a later call has no one to rename.
+    #[test]
+    fn the_first_file_named_stays() {
+        set_file(PathBuf::from("/tmp/horizon-metal-pipelines.bin"));
+        assert_eq!(
+            file().map(|path| path.as_path()),
+            Some(Path::new("/tmp/horizon-metal-pipelines.bin"))
+        );
+    }
+
+    /// The URL the archive reads from and writes to names the file.
+    #[test]
+    fn a_url_names_the_file() {
+        let name = objc2_foundation::NSString::from_str("/tmp/horizon-metal-pipelines.bin");
+        let url = url_for(Path::new("/tmp/horizon-metal-pipelines.bin"));
+        let expected = NSURL::fileURLWithPath_isDirectory(&name, false);
+        assert_eq!(url.path(), expected.path());
+    }
+
+    /// Nothing has written where no device has a pipeline archive: without a device, a
+    /// save has nowhere to read from and does nothing.
+    #[test]
+    fn without_a_device_nothing_saves() {
+        assert!(latest().is_none());
+    }
+}
