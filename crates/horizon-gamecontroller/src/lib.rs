@@ -327,6 +327,16 @@ mod uikit {
         static NSRunLoopCommonModes: *mut AnyObject;
     }
 
+    /// The display link the run asked for, for [`uikit::set_frame_rate_range`]. objc2 does
+    /// not mark `AnyObject` `Send` and `Sync`; the link is touched on the main thread only,
+    /// and is kept the way Horizon's Metal pipeline cache keeps its archive.
+    struct Link(Retained<AnyObject>);
+
+    unsafe impl Send for Link {}
+    unsafe impl Sync for Link {}
+
+    static LINK: std::sync::Mutex<Option<Link>> = std::sync::Mutex::new(None);
+
     /// Asks Core Animation for the screen's highest frame rate, once, for the whole run: a
     /// display link whose preferred frame rate range is the screen's maximum. Without one in
     /// the app an iPhone with a 120 Hz screen shows it at 60 whatever the game draws
@@ -365,7 +375,50 @@ mod uikit {
             let run_loop: Option<Retained<AnyObject>> = msg_send![class!(NSRunLoop), mainRunLoop];
             let run_loop = run_loop?;
             let _: () = msg_send![&*link, addToRunLoop: &*run_loop, forMode: NSRunLoopCommonModes];
+            *LINK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Link(link));
             Some(max.max(60) as i64)
+        }
+    }
+
+    /// Paces the display link the run asked for at `max_fps` frames a second (the screen's
+    /// own is the top; `0` or less asks for the screen's own, as the run's start did), at
+    /// least 30: false off the main thread or without the link.
+    pub fn set_frame_rate_range(max_fps: i64) -> bool {
+        if MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let Ok(link) = LINK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        else {
+            return false;
+        };
+        let Some(link) = link.as_ref() else {
+            return false;
+        };
+        // SAFETY: UIScreen's class property and the link's own, on the main thread; a nil
+        // result ends the call before it is used.
+        unsafe {
+            let screen: Option<Retained<AnyObject>> = msg_send![class!(UIScreen), mainScreen];
+            let Some(screen) = screen else {
+                return false;
+            };
+            let screen_max: isize = msg_send![&*screen, maximumFramesPerSecond];
+            let top = if max_fps > 0 {
+                (max_fps as isize).min(screen_max)
+            } else {
+                screen_max
+            };
+            let rate = top.max(30) as f32;
+            let range = FrameRateRange {
+                minimum: 60.0_f32.min(rate),
+                maximum: rate,
+                preferred: rate,
+            };
+            let _: () = msg_send![&*link.0, setPreferredFrameRateRange: range];
+            true
         }
     }
 
@@ -914,6 +967,18 @@ pub fn request_high_frame_rate() -> Option<i64> {
     return uikit::request_high_frame_rate();
     #[cfg(not(target_os = "ios"))]
     None
+}
+
+/// Paces the display link the run asked for at `max_fps` frames a second (`0`: uncapped, as
+/// the run's start asked): false off iOS or without the link.
+pub fn set_frame_rate_range(max_fps: i64) -> bool {
+    #[cfg(target_os = "ios")]
+    return uikit::set_frame_rate_range(max_fps);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = max_fps;
+        false
+    }
 }
 
 /// UIKit's screen scale: points to pixels at full resolution. `None` off the main thread or iOS.
