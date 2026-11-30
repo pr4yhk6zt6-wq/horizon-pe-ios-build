@@ -1913,6 +1913,14 @@ struct Game<'a> {
     gpu_culling_auto: horizon_client::autotune::GpuCullingAuto,
     /// Dynamic Resolution: the scale it has the world at (`frame_autotune`).
     dynamic_resolution: horizon_client::dynamic_resolution::DynamicResolution,
+    /// The thermal governor: a phone running hot gives the frame back a notch at a time
+    /// (`runtime/thermal.rs`).
+    thermal: thermal::ThermalGovernor,
+    /// Frames per second the thermal governor took off the Dynamic Resolution target.
+    thermal_target_cut: u32,
+    /// The player's Far Detail and weather before the governor stepped them, for it to give
+    /// back when the device cools.
+    thermal_player: Option<(horizon_client::graphics::FarDetail, bool)>,
     /// The mobs `mob_geometry` drew last frame (`lastEntityRenderStateCount`).
     rendered_mobs: std::cell::Cell<usize>,
     /// Whether a native mod requested background blur for this frame (`apply_screen_blur`).
@@ -10570,6 +10578,29 @@ impl Game<'_> {
                             }
                             let settled =
                                 self.screen == Screen::Playing && !self.streaming.terrain_loading();
+                            // The thermal governor first: a hot phone's steps change the
+                            // target the frame is judged against (`runtime/thermal.rs`).
+                            let thermal = self
+                                .thermal
+                                .observe(self.system_sample().thermal_status, Instant::now());
+                            if let Some(steps) = thermal {
+                                // The player's own levers, for the governor to give back
+                                // when the device cools.
+                                if self.thermal_player.is_none() {
+                                    self.thermal_player = Some((
+                                        self.settings.horizon.far_detail,
+                                        self.settings.horizon.weather,
+                                    ));
+                                }
+                                self.thermal_target_cut = steps.target_cut;
+                                let (far, weather) = self.thermal_player.expect("set above");
+                                self.settings.horizon.far_detail = steps.far_detail(far);
+                                match steps.weather {
+                                    Some(false) => self.settings.horizon.weather = false,
+                                    Some(true) => self.settings.horizon.weather = weather,
+                                    None => {}
+                                }
+                            }
                             frame_autotune::observe(
                                 &self.settings.horizon,
                                 settled,
@@ -10577,6 +10608,10 @@ impl Game<'_> {
                                 &mut self.frame_graph,
                                 r,
                                 (ms(cpu), ms(elapsed)),
+                                self.settings
+                                    .horizon
+                                    .target_fps
+                                    .saturating_sub(self.thermal_target_cut),
                             );
                             self.frame_stats.record_cpu(ms(cpu));
                             let render = r.last_encode;
@@ -11400,6 +11435,9 @@ impl<'a> Game<'a> {
             gpu_utilization: 0.0,
             gpu_culling_auto: horizon_client::autotune::GpuCullingAuto::new(),
             dynamic_resolution: Default::default(),
+            thermal: thermal::ThermalGovernor::new(),
+            thermal_target_cut: 0,
+            thermal_player: None,
             rendered_mobs: Default::default(),
             screen_blur_requested: Default::default(),
             spawn_counts: HashMap::new(),
