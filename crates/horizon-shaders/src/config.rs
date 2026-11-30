@@ -21,14 +21,14 @@ pub const SHADOW_COLORS: usize = 8;
 
 /// A colour format of 6.7, as channels, bits per channel and kind. Packed formats are described
 /// by their widest channel: `RGB10_A2` is 4 × 10 bits, `R11F_G11F_B10F` 3 × 11 bits float.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
     pub channels: u8,
     pub bits: u8,
     pub kind: Kind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Unorm,
     Snorm,
@@ -101,7 +101,7 @@ impl Format {
 }
 
 /// The settings of one colortex buffer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Buffer {
     pub format: Format,
     /// Cleared every frame (`<buffer>Clear`, default true).
@@ -125,7 +125,7 @@ impl Default for Buffer {
 }
 
 /// The shadow map's settings (6.3, 7.1), from `const` lines of the stage files.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Shadow {
     /// `shadowMapResolution`: the map's side in pixels.
     pub resolution: u32,
@@ -184,7 +184,7 @@ impl Default for Shadow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Config {
     pub buffers: [Buffer; BUFFERS],
     pub shadow: Shadow,

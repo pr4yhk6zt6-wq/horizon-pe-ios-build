@@ -21,7 +21,7 @@ use crate::{
 use crate::{GbuffersInputs, Macros, Pack, Preprocessed, Program, Properties, Target};
 
 /// Which group of 2.1 a program belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     /// Compute initialization at load and after target resize.
     Setup,
@@ -62,7 +62,7 @@ const SHADOW_SAMPLERS: [&str; 9] = [
 ];
 
 /// A blend factor of `blend.<program>` (3.2), as GL names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Factor {
     Zero,
     One,
@@ -254,7 +254,7 @@ const GROUPS: [(Group, &str); 6] = [
 /// pack of ours (#10490): colour 0.25 × 0.5 over the disc's 1.0 read 1.125, alpha 0.5.
 pub const STARS_BLEND: Blend = [Factor::SrcAlpha, Factor::One, Factor::One, Factor::Zero];
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct PostProgram {
     /// The program's name (`composite3`).
     pub name: String,
@@ -288,7 +288,7 @@ pub struct PostProgram {
 
 /// `size.buffer.<buffer>`: a size of its own, relative to the render size (floats) or in
 /// pixels (integers).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum BufferSize {
     Relative([f32; 2]),
     Absolute([u32; 2]),
@@ -324,7 +324,7 @@ impl BufferSize {
 }
 
 /// `bufferObject.<n>`: an SSBO's size in bytes, or bytes per pixel of the render size scaled.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum BufferObject {
     Bytes(u64),
     PerPixel {
@@ -390,7 +390,7 @@ impl BufferObject {
 }
 
 /// `image.<name>`: an image of the pack's, read and written as `name`, sampled as `sampler`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct CustomImage {
     pub name: String,
     pub sampler: Option<String>,
@@ -403,7 +403,7 @@ pub struct CustomImage {
     pub clear: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum ImageSize {
     Relative([f32; 2]),
     Absolute([u32; 2]),
@@ -462,14 +462,14 @@ impl CustomImage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum ShadowCulling {
     On,
     Off,
     Reversed,
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Post {
     /// The folder the programs came from: `""` for `shaders` itself, else `world0`...
     pub folder: String,
@@ -580,7 +580,7 @@ pub struct Post {
 }
 
 /// A program that did not load.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     /// The program (`gbuffers_water`, `composite3`, `composite3_a` for a compute stage).
     pub name: String,

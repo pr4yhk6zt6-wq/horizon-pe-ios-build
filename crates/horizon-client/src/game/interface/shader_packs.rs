@@ -11,7 +11,10 @@ use horizon_client::mod_list::ModList;
 use horizon_client::shader_options::ShaderOptions;
 use horizon_client::text::Text;
 use horizon_shader_api::Api;
-use horizon_shaders::{BlockIds, Macros, Pack, Properties, dimension_folder_named, load_post};
+use horizon_shaders::{
+    BlockIds, CacheKey, Macros, Pack, Properties, dimension_folder_named, load_post,
+    load_post_cache, prune_post_cache, save_post_cache,
+};
 
 use super::native_shaders::{fingerprint, outcome, refused, remember};
 use super::{Dim, Game};
@@ -602,16 +605,77 @@ impl Game<'_> {
                         // packs; the world draws without the pack until they are.
                         let program_folder = folder.clone();
                         let pack_name = name.to_owned();
+                        // The translation keeps between runs: the key covers the pack's bytes,
+                        // what the player picked, the macros and inputs the game set, the game's
+                        // version and the translator's, so a change anywhere is a miss.
+                        let cache_home = path
+                            .parent()
+                            .and_then(|dir| dir.parent())
+                            .map(|home| home.to_path_buf())
+                            .unwrap_or_default();
+                        let cache_installed: Vec<String> = path
+                            .parent()
+                            .map(|dir| {
+                                std::fs::read_dir(dir)
+                                    .into_iter()
+                                    .flatten()
+                                    .flatten()
+                                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let cache_key = CacheKey {
+                            pack: name.to_owned(),
+                            fingerprint: fingerprint(&path),
+                            folder: program_folder.clone(),
+                            options: format!(
+                                "profile={profile}\n{}\n{}",
+                                chosen
+                                    .iter()
+                                    .map(|(k, v)| format!("{k}={v}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                                std::env::var("HORIZON_SHADER_OPTIONS").unwrap_or_default(),
+                            ),
+                            macros: format!("{macros:?}"),
+                            inputs: format!("{inputs:?}"),
+                            horizon: env!("CARGO_PKG_VERSION").to_owned(),
+                            api: "shaders".to_owned(),
+                        };
                         renderer.load_shader_pack(
                             dimension,
                             move || {
-                                let mut post = load_post(
-                                    &pack,
-                                    &program_folder,
-                                    &properties,
-                                    &macros,
-                                    &inputs,
-                                );
+                                let began = std::time::Instant::now();
+                                let mut post = match load_post_cache(&cache_home, &cache_key) {
+                                    Ok(post) => {
+                                        log::info!(
+                                            "shader pack {pack_name}: translated from the cache \
+                                             in {} ms",
+                                            began.elapsed().as_millis()
+                                        );
+                                        post
+                                    }
+                                    Err(_) => {
+                                        let mut post = load_post(
+                                            &pack,
+                                            &program_folder,
+                                            &properties,
+                                            &macros,
+                                            &inputs,
+                                        );
+                                        log::info!(
+                                            "shader pack {pack_name}: translated in {} ms",
+                                            began.elapsed().as_millis()
+                                        );
+                                        if let Err(why) =
+                                            save_post_cache(&cache_home, &cache_key, &post)
+                                        {
+                                            log::info!("shader pack {pack_name}: cache: {why}");
+                                        }
+                                        prune_post_cache(&cache_home, &cache_installed);
+                                        post
+                                    }
+                                };
                                 // Textures that name one of the game's: from the resource packs
                                 // over the game's own resources.
                                 let read = |namespace: &str, path: &str| {

@@ -27,6 +27,7 @@ mod macros;
 mod options;
 mod pack;
 mod post;
+mod post_cache;
 mod preprocess;
 mod properties;
 mod screens;
@@ -56,6 +57,9 @@ pub use post::{
     Blend, BufferObject, BufferSize, CELESTIAL_BLEND, CustomImage, Factor, GameInputs, Group,
     ImageSize, Post, PostProgram, STARS_BLEND, ShadowCulling, Skipped, TRANSLUCENT_BLEND,
     dimension_folder, dimension_folder_named, load_post,
+};
+pub use post_cache::{
+    CacheKey, TRANSLATOR_VERSION, cache_stem, load_post_cache, prune_post_cache, save_post_cache,
 };
 pub use preprocess::{Diagnostic, Origin, Preprocessed, preprocess};
 pub use properties::{Entry, Note, Properties};
