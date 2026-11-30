@@ -13,7 +13,7 @@ use horizon_client::text::Text;
 use horizon_shader_api::Api;
 use horizon_shaders::{
     BlockIds, CacheKey, Macros, Pack, Properties, dimension_folder_named, load_post,
-    load_post_cache, prune_post_cache, save_post_cache, shader_fit_limits,
+    load_post_cache, prune_post_cache, save_post_cache,
 };
 
 use super::native_shaders::{fingerprint, outcome, refused, remember};
@@ -658,7 +658,9 @@ impl Game<'_> {
                             .unwrap_or_default();
                         let cache_key = CacheKey {
                             pack: name.to_owned(),
-                            fingerprint: fingerprint(&path),
+                            fingerprint: fingerprint(&path)
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "unreadable".to_owned()),
                             folder: program_folder.clone(),
                             options: format!(
                                 "profile={profile}\n{}\n{}",
