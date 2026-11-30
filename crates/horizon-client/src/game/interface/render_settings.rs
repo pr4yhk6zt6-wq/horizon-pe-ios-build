@@ -134,6 +134,9 @@ impl Game<'_> {
     pub(super) fn apply_settings(&mut self) {
         #[cfg(target_os = "android")]
         crate::android::apply_display_settings(&self.settings);
+        // The frame cap the game runs at (`max_fps`; 0 uncapped): iOS paces its display link
+        // at it (`platform::frame_rate_range`), where the run's frames come from.
+        crate::platform::frame_rate_range(self.settings.max_fps as i64);
         self.bind_mod_mappings();
         // A paused menu's kept blurred frame shows the world as the old settings drew it.
         if let Some(renderer) = self.renderer.as_mut() {

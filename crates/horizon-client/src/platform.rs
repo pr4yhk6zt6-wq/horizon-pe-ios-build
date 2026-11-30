@@ -31,6 +31,9 @@ pub struct Hooks {
     /// the system's notification), or let that reason go: a phone may cut a background app's
     /// internet, or end it, while the player signs in in the browser.
     pub keep_working: fn(&str, &str, bool),
+    /// The game's frame cap moved to `max_fps` frames a second (`0`: uncapped): the platform
+    /// paces its display at it where it can — iOS's display link.
+    pub frame_rate_range: fn(i64),
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -39,6 +42,14 @@ static HOOKS: OnceLock<Hooks> = OnceLock::new();
 pub fn set(hooks: Hooks) {
     horizon_client_input::clipboard::set_platform((hooks.clipboard_get, hooks.clipboard_set));
     let _ = HOOKS.set(hooks);
+}
+
+/// The game runs at `max_fps` frames a second now (`0`: uncapped): the platform paces its
+/// display at it where it can (iOS's display link; nothing on the desktops and Android).
+pub fn frame_rate_range(max_fps: i64) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.frame_rate_range)(max_fps);
+    }
 }
 
 /// Whether a platform registered its hooks (Android).

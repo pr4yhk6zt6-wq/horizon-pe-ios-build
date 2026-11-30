@@ -1609,6 +1609,7 @@ pub fn main(
         library_dir,
         asset,
         keep_working,
+        frame_rate_range: |_max_fps: i64| {},
     });
     horizon_protocol::set_name_servers(dns_servers);
     let _ = ARGS.set(args.clone());
