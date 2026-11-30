@@ -690,7 +690,7 @@ impl Game<'_> {
                                         post
                                     }
                                     Err(_) => {
-                                        let mut post = load_post(
+                                        let post = load_post(
                                             &pack,
                                             &program_folder,
                                             &properties,

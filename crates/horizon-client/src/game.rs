@@ -10560,6 +10560,30 @@ impl Game<'_> {
                     let mut diagnostic_sample = None;
                     // Starling: the frame for the performance test's averages (perf_lab.rs).
                     let mut lab_sample = None;
+                    // The thermal governor first: a hot phone's steps change the target the
+                    // frame is judged against (`runtime/thermal.rs`), before the frame's own
+                    // autotuning runs.
+                    let thermal = self
+                        .thermal
+                        .observe(self.system_sample().thermal_status, Instant::now());
+                    if let Some(steps) = thermal {
+                        // The player's own levers, for the governor to give back when the
+                        // device cools.
+                        if self.thermal_player.is_none() {
+                            self.thermal_player = Some((
+                                self.settings.horizon.far_detail,
+                                self.settings.horizon.weather,
+                            ));
+                        }
+                        self.thermal_target_cut = steps.target_cut;
+                        let (far, weather) = self.thermal_player.expect("set above");
+                        self.settings.horizon.far_detail = steps.far_detail(far);
+                        match steps.weather {
+                            Some(false) => self.settings.horizon.weather = false,
+                            Some(true) => self.settings.horizon.weather = weather,
+                            None => {}
+                        }
+                    }
                     if let Some(r) = self.renderer.as_mut() {
                         let cpu = now.elapsed().saturating_sub(r.last_wait);
                         horizon_threads::work::tick_end(cpu.as_nanos() as u64);
@@ -10578,29 +10602,6 @@ impl Game<'_> {
                             }
                             let settled =
                                 self.screen == Screen::Playing && !self.streaming.terrain_loading();
-                            // The thermal governor first: a hot phone's steps change the
-                            // target the frame is judged against (`runtime/thermal.rs`).
-                            let thermal = self
-                                .thermal
-                                .observe(self.system_sample().thermal_status, Instant::now());
-                            if let Some(steps) = thermal {
-                                // The player's own levers, for the governor to give back
-                                // when the device cools.
-                                if self.thermal_player.is_none() {
-                                    self.thermal_player = Some((
-                                        self.settings.horizon.far_detail,
-                                        self.settings.horizon.weather,
-                                    ));
-                                }
-                                self.thermal_target_cut = steps.target_cut;
-                                let (far, weather) = self.thermal_player.expect("set above");
-                                self.settings.horizon.far_detail = steps.far_detail(far);
-                                match steps.weather {
-                                    Some(false) => self.settings.horizon.weather = false,
-                                    Some(true) => self.settings.horizon.weather = weather,
-                                    None => {}
-                                }
-                            }
                             frame_autotune::observe(
                                 &self.settings.horizon,
                                 settled,
