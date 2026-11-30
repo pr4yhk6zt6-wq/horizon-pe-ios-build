@@ -897,12 +897,14 @@ impl Game<'_> {
                     chosen.min(auto)
                 }
             }
-            _ => super::frame_autotune::world_scale(
-                &self.settings.horizon,
-                &self.dynamic_resolution,
-                self.settings.horizon.resolution_scale,
-            ) as f32
-                / 100.0,
+            _ => {
+                super::frame_autotune::world_scale(
+                    &self.settings.horizon,
+                    &self.dynamic_resolution,
+                    self.settings.horizon.resolution_scale,
+                ) as f32
+                    / 100.0
+            }
         }
     }
 

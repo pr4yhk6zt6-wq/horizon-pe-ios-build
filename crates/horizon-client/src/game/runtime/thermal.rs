@@ -50,7 +50,10 @@ pub struct Steps {
 
 impl Steps {
     /// Far Detail `far_steps` below the player's `base`: Full, then Reduced, then Mobile.
-    pub fn far_detail(self, base: horizon_client::graphics::FarDetail) -> horizon_client::graphics::FarDetail {
+    pub fn far_detail(
+        self,
+        base: horizon_client::graphics::FarDetail,
+    ) -> horizon_client::graphics::FarDetail {
         use horizon_client::graphics::FarDetail;
         let mut detail = base;
         for _ in 0..self.far_steps {
@@ -81,8 +84,7 @@ impl ThermalGovernor {
     /// This device's governor: on for a Low or Mid tier phone, nothing anywhere else.
     pub fn new() -> Self {
         Self::for_device(
-            crate::PHONE
-                && Tier::here().is_some_and(|tier| !matches!(tier, Tier::High)),
+            crate::PHONE && Tier::here().is_some_and(|tier| !matches!(tier, Tier::High)),
         )
     }
 
@@ -105,9 +107,7 @@ impl ThermalGovernor {
         if !self.on {
             return None;
         }
-        let Some(status) = status else {
-            return None;
-        };
+        let status = status?;
         // One change at a time, however fast the status moves.
         if self
             .last_step
@@ -205,7 +205,10 @@ mod tests {
             g.observe(Some(HOT), start + SUSTAIN).map(|s| s.target_cut),
             Some(NOTCH)
         );
-        assert_eq!(g.observe(Some(HOT), start + SUSTAIN + Duration::from_secs(1)), None);
+        assert_eq!(
+            g.observe(Some(HOT), start + SUSTAIN + Duration::from_secs(1)),
+            None
+        );
         assert_eq!(
             g.observe(Some(HOT), start + SUSTAIN + DEBOUNCE)
                 .map(|s| s.target_cut),
@@ -232,7 +235,9 @@ mod tests {
         let steps = g.observe(Some(SEVERE), start + SUSTAIN + DEBOUNCE).unwrap();
         assert_eq!(steps.far_steps, 2);
         // The one after: the weather goes, and nothing is left.
-        let steps = g.observe(Some(SEVERE), start + SUSTAIN + 2 * DEBOUNCE).unwrap();
+        let steps = g
+            .observe(Some(SEVERE), start + SUSTAIN + 2 * DEBOUNCE)
+            .unwrap();
         assert_eq!(steps.weather, Some(false));
     }
 
@@ -265,18 +270,30 @@ mod tests {
         assert_eq!(g.observe(Some(0), now), None);
         // Far Detail maps the steps onto the player's own.
         assert_eq!(
-            Steps { target_cut: 0, far_steps: 2, weather: None }
-                .far_detail(FarDetail::Full),
+            Steps {
+                target_cut: 0,
+                far_steps: 2,
+                weather: None
+            }
+            .far_detail(FarDetail::Full),
             FarDetail::Mobile
         );
         assert_eq!(
-            Steps { target_cut: 0, far_steps: 1, weather: None }
-                .far_detail(FarDetail::Reduced),
+            Steps {
+                target_cut: 0,
+                far_steps: 1,
+                weather: None
+            }
+            .far_detail(FarDetail::Reduced),
             FarDetail::Mobile
         );
         assert_eq!(
-            Steps { target_cut: 0, far_steps: 0, weather: None }
-                .far_detail(FarDetail::Mobile),
+            Steps {
+                target_cut: 0,
+                far_steps: 0,
+                weather: None
+            }
+            .far_detail(FarDetail::Mobile),
             FarDetail::Mobile
         );
     }
@@ -289,7 +306,8 @@ mod tests {
         // One light frame: the cool clock starts over, nothing comes back.
         assert_eq!(g.observe(Some(1), start + SUSTAIN + DEBOUNCE), None);
         assert_eq!(
-            g.observe(Some(1), start + SUSTAIN + DEBOUNCE + COOL).map(|s| s.target_cut),
+            g.observe(Some(1), start + SUSTAIN + DEBOUNCE + COOL)
+                .map(|s| s.target_cut),
             Some(0)
         );
     }

@@ -67,7 +67,11 @@ pub(super) fn observe(
             log::debug!("Horizon: Dynamic Resolution sets the world to {scale}%");
             // Auto's pack case holds the player's Resolution Scale as the top: the scale
             // rises to it and no further.
-            let scale = if pack_auto { scale.min(g.resolution_scale) } else { scale };
+            let scale = if pack_auto {
+                scale.min(g.resolution_scale)
+            } else {
+                scale
+            };
             apply_world_post(r, g, scale);
         }
     }
