@@ -1993,6 +1993,7 @@ mod tests {
                 servers: Vec::new(),
             },
             cave_culling: false,
+            fit_shader_to_device: false,
             gpu_culling: GpuCullingMode::On,
             entity_culling: EntityCullingMode::Synchronous,
             entity_culling_precheck: 128,

@@ -389,12 +389,9 @@ mod uikit {
         if MainThreadMarker::new().is_none() {
             return false;
         }
-        let Ok(link) = LINK
+        let link = LINK
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        else {
-            return false;
-        };
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(link) = link.as_ref() else {
             return false;
         };
