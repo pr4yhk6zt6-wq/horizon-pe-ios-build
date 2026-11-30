@@ -13,8 +13,6 @@ run-name: iOS · ${{ inputs.mods && format('native mods {0} · ', inputs.mods) |
 # the program (tools/ios_native_sdk.py). The mod builds service's workflow (mod-build.yml) calls
 # this one with them, and names the .ipa's artifact.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       deliver:
