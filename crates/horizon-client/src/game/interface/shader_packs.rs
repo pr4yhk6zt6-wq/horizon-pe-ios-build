@@ -865,14 +865,11 @@ impl Game<'_> {
         }
     }
 
-    /// The world's resolution, of the screen's: the player's, and no more than Auto's while it
-    /// runs a pack that isn't a light one.
+    /// The world's resolution, of the screen's: Dynamic Resolution's where it runs (the
+    /// setting's, or Auto's over a pack on a phone — `runtime/frame_autotune.rs`), else the
+    /// setting's; Auto's over a pack of its own on a phone runs from Auto's floor up to the
+    /// player's Resolution Scale, and on a computer the cap it always was.
     pub(super) fn world_scale(&self) -> f32 {
-        // Dynamic Resolution's scale where it is on, else the setting's.
-        let chosen =
-            super::frame_autotune::world_scale(&self.settings.horizon, &self.dynamic_resolution)
-                as f32
-                / 100.0;
         match &self.shader_choice {
             Some((name, profile))
                 if profile == AUTO_PROFILE
@@ -881,9 +878,31 @@ impl Game<'_> {
                         &Self::shader_packs_dir().join(name),
                     ) =>
             {
-                chosen.min(horizon_client::graphics::auto_shader_scale())
+                // Auto hands the pack's scale to Dynamic Resolution on a phone: it rises
+                // from Auto's floor toward the player's Resolution Scale while the GPU keeps
+                // up, and falls back when it doesn't. A computer keeps the cap it had.
+                let auto = horizon_client::graphics::auto_shader_scale();
+                let slider = self.settings.horizon.resolution_scale as f32 / 100.0;
+                let floor = auto.min(slider);
+                let chosen = super::frame_autotune::world_scale(
+                    &self.settings.horizon,
+                    &self.dynamic_resolution,
+                    (floor * 100.0) as u32,
+                ) as f32
+                    / 100.0;
+                let chosen = chosen.min(slider).max(floor);
+                if crate::PHONE {
+                    chosen
+                } else {
+                    chosen.min(auto)
+                }
             }
-            _ => chosen,
+            _ => super::frame_autotune::world_scale(
+                &self.settings.horizon,
+                &self.dynamic_resolution,
+                self.settings.horizon.resolution_scale,
+            ) as f32
+                / 100.0,
         }
     }
 

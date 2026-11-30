@@ -527,6 +527,7 @@ impl Game<'_> {
                 let scale = super::frame_autotune::world_scale(
                     &self.settings.horizon,
                     &self.dynamic_resolution,
+                    self.settings.horizon.resolution_scale,
                 );
                 d.group("system", [format!("Resolution Scale: {scale}% (dynamic)")]);
             }
