@@ -104,6 +104,13 @@ impl crate::Adapter for super::Adapter {
                 1.0
             };
 
+            // The device reads the pipeline archive (`disk_cache::set_file`) and
+            // registers itself, so `disk_cache::save` writes what it makes.
+            if let Some(archive) = super::disk_cache::load(&self.shared.device) {
+                *self.shared.pipeline_archive.lock() = Some(archive);
+                super::disk_cache::register(&self.shared);
+            }
+
             Ok(crate::OpenDevice {
                 device: super::Device {
                     shared: Arc::clone(&self.shared),
