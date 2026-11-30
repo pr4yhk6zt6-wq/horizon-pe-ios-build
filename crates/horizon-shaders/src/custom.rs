@@ -37,7 +37,7 @@ use crate::Properties;
 const FADE_UNIT: f64 = 0.1;
 
 /// A value: up to 16 components (matrices only as names, for `m.column.row`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Val {
     pub v: [f64; 16],
     /// Components: 1 for a scalar.
@@ -173,7 +173,7 @@ enum Expr {
     Bin(&'static str, Box<Expr>, Box<Expr>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct Item {
     name: String,
     ty: String,
@@ -182,7 +182,7 @@ struct Item {
 }
 
 /// The pack's custom uniforms and variables, with the state `smooth` and `random` keep.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Custom {
     items: Vec<Item>,
     /// `smooth` state per call site.
@@ -1000,6 +1000,82 @@ fn names_in<'e>(e: &'e Expr, out: &mut Vec<&'e str>) {
 
 fn is_name(t: &str) -> bool {
     t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+}
+
+/// `Expr` as serde sees it: the binary operator's name, which `Expr` keeps as a
+/// `&'static str` of the translator's own operators, goes as a `String` and comes back
+/// through [`op_of`]. Anything else is an operator the translator never wrote: the cache
+/// file is not one of ours.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum ExprSer {
+    Num(f64, bool),
+    Name(String, Option<(usize, Option<usize>)>),
+    Call(String, Vec<Expr>, usize),
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    Bin(String, Box<Expr>, Box<Expr>),
+}
+
+impl serde::Serialize for Expr {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Expr::Num(v, float) => serde::Serialize::serialize(&ExprSer::Num(*v, *float), s),
+            Expr::Name(name, part) => {
+                serde::Serialize::serialize(&ExprSer::Name(name.clone(), *part), s)
+            }
+            Expr::Call(f, args, arity) => {
+                serde::Serialize::serialize(&ExprSer::Call(f.clone(), args.clone(), *arity), s)
+            }
+            Expr::Neg(a) => serde::Serialize::serialize(&ExprSer::Neg(a.clone()), s),
+            Expr::Not(a) => serde::Serialize::serialize(&ExprSer::Not(a.clone()), s),
+            Expr::Bin(op, a, b) => serde::Serialize::serialize(
+                &ExprSer::Bin((*op).to_owned(), a.clone(), b.clone()),
+                s,
+            ),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Expr {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let ser: ExprSer = serde::Deserialize::deserialize(d)?;
+        match ser {
+            ExprSer::Num(v, float) => Ok(Expr::Num(v, float)),
+            ExprSer::Name(name, part) => Ok(Expr::Name(name, part)),
+            ExprSer::Call(f, args, arity) => Ok(Expr::Call(f, args, arity)),
+            ExprSer::Neg(a) => Ok(Expr::Neg(a)),
+            ExprSer::Not(a) => Ok(Expr::Not(a)),
+            ExprSer::Bin(op, a, b) => {
+                let op = op_of(&op).ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "`{op}` is not an operator the translator writes"
+                    ))
+                })?;
+                Ok(Expr::Bin(op, a, b))
+            }
+        }
+    }
+}
+
+/// The `&'static str` of a binary operator, by its written form (3.4's arithmetic and the
+/// tests of 3.1).
+fn op_of(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "+" => "+",
+        "-" => "-",
+        "*" => "*",
+        "/" => "/",
+        "%" => "%",
+        "<" => "<",
+        "<=" => "<=",
+        ">" => ">",
+        ">=" => ">=",
+        "==" => "==",
+        "!=" => "!=",
+        "&&" => "&&",
+        "||" => "||",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

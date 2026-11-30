@@ -11,28 +11,28 @@ pub const EVERY_STAGE: &str = "*";
 /// A texture bound to sampler `name` in the programs of `stage` (`gbuffers`, `deferred`,
 /// `composite`...; [`EVERY_STAGE`] for a `customTexture`), or the noise texture (stage and
 /// name `noise`).
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct CustomTexture {
     pub stage: String,
     pub name: String,
     pub source: TextureSource,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub enum TextureSource {
     Image(Texture),
     /// A resource location for the game to resolve.
     Resource(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dim {
     D1,
     D2,
     D3,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Texture {
     pub dim: Dim,
     /// Width, height and depth (1 for the dimensions the texture lacks).
@@ -49,7 +49,7 @@ pub struct Texture {
 }
 
 /// Texel values, `components` per texel: 1, 2 or 4 (three widen to four, alpha 1).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Texels {
     Float(Vec<f32>),
     Int(Vec<i32>),
